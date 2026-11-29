@@ -194,11 +194,6 @@ const JS = `
     }).catch(function(){dot.className='dot off';st.textContent='Not responding'});
   }
   setInterval(load,15000);document.addEventListener('visibilitychange',load);
-  var cp=document.getElementById('cp');
-  if(cp)cp.addEventListener('click',function(){
-    var t=document.getElementById('srv').textContent,done=function(){cp.innerHTML=cp.getAttribute('data-ok');cp.setAttribute('aria-label','Copied');setTimeout(function(){cp.innerHTML=cp.getAttribute('data-ic');cp.setAttribute('aria-label','Copy server address')},1600)};
-    if(navigator.clipboard)navigator.clipboard.writeText(t).then(done,function(){});
-  });
 })();
 `;
 
@@ -286,8 +281,7 @@ ${branding.links(branding.saved())}
   <h2>How to join</h2>
   <div class="steps">
     <div class="step"><span class="n">1</span><h3>Open it in Ember</h3><p>The buttons above open Ember on the web with a server ready to join. Sign in with your Nookara account if you are asked.</p></div>
-    <div class="step"><span class="n">2</span><h3>Or add it by address</h3><p>In Ember, open Create a server, pick By address and paste:</p>
-      <div class="url"><code id="srv">${esc(s.url)}</code><button id="cp" type="button" aria-label="Copy server address" data-ic="${esc(icon('copy', 16))}" data-ok="${esc(icon('check', 16))}">${icon('copy', 16)}</button></div></div>
+    <div class="step"><span class="n">2</span><h3>Or use an invite link</h3><p>Got an invite link from someone? In Ember, open Join a server and paste it.</p></div>
     <div class="step"><span class="n">3</span><h3>Use the apps</h3><p>Ember also runs as an app with notifications and more.</p>
       <div class="apps">
         <a href="${NOOKARA}/ember/download?os=windows" rel="noopener">${icon('monitor', 15)}Windows</a>
