@@ -1357,6 +1357,14 @@ Response:
 - `GET /api/v1/servers/:sid` keeps `server.upload_max_mb` as the community default, returns the caller's effective value in `server.my_upload_max_mb`, and exposes the instance/plan ceiling in `server.upload_ceiling_mb`. Use the default for community settings, the effective value for upload checks, and the ceiling for the role editor. Refresh detail after roles/settings change. Oversized streaming uploads stop buffering immediately and return `413 { error: "file_too_large", max_mb: <effective limit> }`.
 - Files are served with `Cache-Control: public, max-age=31536000, immutable` and `X-Content-Type-Options: nosniff`. Non-media types are served with `Content-Disposition: attachment`.
 
+### 11.1 Uploads in pieces
+
+A proxy in front of a homeserver may cap one request (Cloudflare: 100 MB), so a client sends a bigger file in pieces. Same scopes, membership, channel permission, size limit and settings as `POST /api/v1/media/upload`; starting one counts as one upload for the per-minute limit.
+- `POST /api/v1/media/upload/chunked?sid=&cid=&sealed=` `{ size, filename, expires_in_days? }` -> `{ upload_id, chunk_size }` (`413` like a whole upload when `size` is over the limit).
+- `PUT /api/v1/media/upload/chunked/:id?offset=<bytes received so far>`, the piece as the raw body (at most `chunk_size` bytes) -> `{ received }`. A piece sent again at an offset already received is ignored; one past it is `409 wrong_offset { received }`; one that is too big or runs past `size` is `413` and can be sent again.
+- `POST /api/v1/media/upload/chunked/:id/complete` -> the same answer as `POST /api/v1/media/upload` (`409 upload_incomplete { received, size }` before every byte is in).
+- `DELETE /api/v1/media/upload/chunked/:id` drops it. Only the account that started one can use it (`404 upload_not_found` otherwise); one left alone for an hour, or across a restart, is gone.
+
 ---
 
 ## 12. Nookara relays

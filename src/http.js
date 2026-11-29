@@ -87,7 +87,7 @@ class App {
           if (r.opts.owner && !auth.isOwner(s.user)) throw err('owner_only', 403);
         }
         req.body = {};
-        if (!/^multipart\//i.test(req.headers['content-type'] || '') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) req.body = await readJson(req, r.opts.form);
+        if (!r.opts.raw && !/^multipart\//i.test(req.headers['content-type'] || '') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) req.body = await readJson(req, r.opts.form); // (raw: the route reads the body itself)
         const out = await r.fn(req, res);
         if (!res.headersSent && !res.writableEnded) this.send(res, 200, out === undefined ? { ok: true } : out);
         return;

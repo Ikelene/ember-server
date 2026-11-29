@@ -35,24 +35,25 @@ function register(app) {
 
   // ---- uploads (PROTOCOL §11) ----
   // Both paths use the same scopes, membership, channel permission and size limit.
-  function uploadContext(req) {
+  // q: where the file goes (sid, cid, sealed). count = false: the checks only, not counted as another upload (finishing a piece-by-piece one)
+  function uploadContext(req, q = req.query, count = true) {
     if (!req.scopes.includes('media')) throw err('insufficient_scope', 403);
-    const sid = String(req.query.sid || '');
+    const sid = String(q.sid || '');
     if (!sid) throw err('sid_required');
     const { c, snap } = C.memberCommunity(sid, req.user, { dm: true }); // (a DM takes uploads like a server does)
     if (!c.allow_uploads) throw err('uploads_disabled', 403);
     // a file in a DM is sealed on the device (PROTOCOL §4d) and kept here byte for byte; nowhere else takes one
-    const sealed = req.query.sealed === '1';
+    const sealed = q.sealed === '1';
     if (c.kind === 'dm' && !sealed) throw err('e2ee_required', 400);
     if (c.kind !== 'dm' && sealed) throw err('e2ee_not_here', 400);
     const { P } = require('../perms');
-    if (req.query.cid) {
-      const { ch } = C.findChannel(req.query.cid, req.user);
+    if (q.cid) {
+      const { ch } = C.findChannel(q.cid, req.user);
       if (ch.community_id !== c.id) throw err('channel_not_found', 404);
       if (!(snap.chPerms(ch, req.user.id) & P.ATTACH)) throw err('no_attach_permission', 403);
     } else if (!snap.can(req.user.id, P.ATTACH)) throw err('no_attach_permission', 403);
     if (L.limit('max_upload_mb', c.id) === 0) throw L.planFeature('max_upload_mb', c.id);
-    const rules = uploads.beforeUpload(c, snap, req.user); // Server settings > Uploads: per minute, files each member keeps, storage
+    const rules = count ? uploads.beforeUpload(c, snap, req.user) : require('../settings').get(c).uploads; // Server settings > Uploads: per minute, files each member keeps, storage
     return { maxMb: C.effectiveUploadMax(c, snap, req.user), c, rules, sealed };
   }
   // (the homeserver's own max_upload_mb with nothing else set is not a plan: that stays 413)
@@ -70,6 +71,20 @@ function register(app) {
     if (!buffer || !buffer.length) throw err('no_file');
     return uploads.acceptUpload(c, req.user, buffer, filename, rules, { expiresInDays: fields?.expires_in_days ?? req.query.expires_in_days, sealed });
   });
+  // a file too big for one request, in pieces (PROTOCOL §11.1): start (counted like an upload, size checked), pieces, complete
+  const CU = require('../chunked-uploads');
+  app.post(v1('/media/upload/chunked'), req => {
+    const { maxMb, c, sealed } = uploadContext(req);
+    return CU.begin(req.user, { maxMb, sealed, tooBig: () => uploadError(maxMb, c) }, req.query, req.body);
+  });
+  app.put(v1('/media/upload/chunked/:id'), { raw: true }, req => CU.piece(req.params.id, req.user, req));
+  app.post(v1('/media/upload/chunked/:id/complete'), async req => {
+    const { u, buffer } = CU.finish(req.params.id, req.user);
+    const { maxMb, c, rules, sealed } = uploadContext(req, { sid: u.sid, cid: u.cid, sealed: u.sealed ? '1' : '' }, false);
+    if (buffer.length > maxMb * 1024 * 1024) throw uploadError(maxMb, c);
+    return uploads.acceptUpload(c, req.user, buffer, u.filename, rules, { expiresInDays: u.expiresInDays, sealed });
+  });
+  app.delete(v1('/media/upload/chunked/:id'), req => { CU.cancel(req.params.id, req.user); });
   // Import on the instance: browser CORS must not decide whether saved media can be sent.
   app.post(v1('/media/import'), async req => {
     const { maxMb, c, rules, sealed } = uploadContext(req);

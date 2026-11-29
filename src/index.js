@@ -73,6 +73,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./federation').start(); // follows the shared deny lists
   require('./social').start(); // DMs: tells the other homeservers about new messages (PROTOCOL §4c)
   uploads.startExpiry(); // deletes uploads past their expiry, every few minutes
+  require('./chunked-uploads').start(); // (uploads sent in pieces: clears unfinished ones)
   log(`ember-server ${pkg.version} listening on ${host}:${actual}`);
   log(`  public url: ${config.get().public_url}   accounts: ${config.mode()}${config.mode() === 'nookara' ? ` (${config.get().nookara_url})` : ''}   data: ${config.dir()}`);
 
@@ -88,7 +89,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
     require('./federation').stop();
     require('./social').stop();
     require('./interactions').stop();
-    uploads.stopExpiry();
+    uploads.stopExpiry(); require('./chunked-uploads').stop();
     require('./bridge').shutdown();
     require('./game').shutdown();
     gateway.shutdown(1001, 'shutdown');
