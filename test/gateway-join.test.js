@@ -38,3 +38,18 @@ test('a join while one socket is still before its chat_hello: both sockets get t
   assert.ok(!late.frames.some(f => f.type === 'chat_message'));
   for (const s of [ready, early, late]) s.close();
 });
+
+test('reading a channel on one client tells the account\'s other clients', async () => {
+  const l = await api(base).post('/api/v1/auth/login', { username: 'alice', password: 'correct horse battery' });
+  const carol = { ...l.body, a: api(base, l.body.session) };
+  const d = (await carol.a.post('/api/v1/servers', { name: 'Reads', join_policy: 'open' })).body;
+  const general = d.channels.find(c => c.type === 'text').cid;
+  const dave = await reg('dave');
+  assert.equal((await dave.a.post(`/api/v1/servers/${d.server.sid}/join`)).status, 200);
+  const m = (await dave.a.post(`/api/v1/channels/${general}/messages`, { message: 'hi' })).body.message;
+  const other = await wsClient(base).login(carol.session);
+  assert.equal((await carol.a.post(`/api/v1/channels/${general}/read`, { id: m.id })).status, 200);
+  const f = await other.waitFor(x => x.type === 'chat_read_sync');
+  assert.equal(f.channel, general); assert.equal(f.sid, d.server.sid); assert.equal(f.id, String(m.id));
+  other.close();
+});

@@ -638,10 +638,13 @@ function pins(cid, me) {
   return { messages: attachVia(rows, snap, me, withReactions(rows.map(r => messageView(r, snap)))) };
 }
 function markRead(cid, me, id) {
-  const { ch } = C.findChannel(cid, me);
+  const { c, ch } = C.findChannel(cid, me);
   const fresh = db.get('SELECT last_message_id FROM channels WHERE id = ?', ch.id).last_message_id;
   const upto = Math.min(Number(id) || Number(fresh), Number(fresh));
+  const before = db.get('SELECT last_read_id FROM read_state WHERE user_id = ? AND channel_id = ?', me.id, ch.id)?.last_read_id ?? -1;
   db.run('INSERT INTO read_state (user_id, channel_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)', me.id, ch.id, upto);
+  // their other clients (another device, another tab) mark it read too
+  if (upto > Number(before)) gateway.pushToUser(me.id, { type: 'chat_read_sync', sid: c.sid, server: c.sid, channel: ch.cid, cid: ch.cid, id: String(upto) });
 }
 
 module.exports = {

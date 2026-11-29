@@ -1197,6 +1197,7 @@ Connect to `ws(s)://INSTANCE/gateway`.
 
 **Server to client** events have the same names and shapes as Nookara today:
 - Messages: `chat_message`, `chat_message_update`, `chat_message_delete`, `chat_reactions`, `chat_typing`, `chat_pins_update`
+- `chat_read_sync { sid, server, channel, cid, id }` goes to your own sockets when you read a channel further (`chat_read` or `POST /channels/:cid/read`), from any client: the other ones mark it read up to `id`.
 - Server and roles: `chat_server_update`, `chat_server_removed`, `chat_roles_update`, `chat_perms_changed`
 - Channels and members: `chat_channels_update`, `chat_member_update`, `chat_members_stale`, `chat_emojis_update`, `chat_stickers_update`
 - Identity: `chat_identity_update`
