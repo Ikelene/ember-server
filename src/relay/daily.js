@@ -1,6 +1,6 @@
 'use strict';
 // Daily chat credits (PROTOCOL §12.4): the first message of the UTC day by a Nookara principal asks Nookara for the daily
-// credit. Trusted instances only: Nookara answers 403 not_trusted otherwise, and the instance stops asking.
+// credit. Trusted instances, and ones Nookara allows when registering (`daily`): Nookara answers 403 not_trusted otherwise, and the instance stops asking.
 const { ERR, relayPath, KIND_NOOKARA } = require('../compat');
 const db = require('../db');
 const gateway = require('../gateway');
@@ -13,7 +13,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 let off = null;
 
 async function onPost(msg, ctx, meta) {
-  if (meta.system || meta.webhook || meta.bridged || !meta.userId || !client.trusted()) return;
+  if (meta.system || meta.webhook || meta.bridged || !meta.userId || !client.dailyAllowed()) return;
   const day = today();
   if (done.get(meta.userId) === day) return;
   const u = db.get(`SELECT * FROM users WHERE id = ? AND kind = '${KIND_NOOKARA}'`, Number(meta.userId));
@@ -22,7 +22,7 @@ async function onPost(msg, ctx, meta) {
   if (done.size > 50000) for (const [k, v] of done) if (v !== day) done.delete(k);
   let r;
   try { r = await client.call('POST', relayPath('/daily'), { user_id: String(u.nookara_id) }); } catch (e) {
-    if (e.code === 'not_trusted') { client.setTrusted(false); return; }
+    if (e.code === 'not_trusted') { client.setDaily(false); return; }
     if (e.status === 429 || e.code === ERR.unreachable || e.status >= 500) done.delete(meta.userId); // try again on their next message
     return;
   }

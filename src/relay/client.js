@@ -47,6 +47,9 @@ function registered() {
 }
 const trusted = () => registered() && !!stateOf()?.trusted;
 function setTrusted(v) { const s = stateOf(); if (s && s.trusted !== !!v) { s.trusted = !!v; saveState(s); } }
+// daily chat credits (§12.4): trusted instances, and ones Nookara says may (`daily` when registering: nookara.cc's own homeserver)
+const dailyAllowed = () => registered() && !!(stateOf()?.daily ?? stateOf()?.trusted);
+function setDaily(v) { const s = stateOf(); if (s && s.daily !== !!v) { s.daily = !!v; saveState(s); } }
 // voice cap info, refreshed by every broker reply that carries `voice`
 function setVoice(v) {
   if (!v || typeof v !== 'object') return;
@@ -131,7 +134,7 @@ async function register() {
   const out = await http('POST', cfg.nookara_url + NOOKARA_PATHS.register, { headers: json, body: JSON.stringify(body) });
   if (out.instance_id !== k.id) throw err(ERR.badResponse, 502);
   if (forKey !== target()) throw err('settings_changed', 409); // urls changed while we were registering: the next round does it again
-  const state = { instance_id: out.instance_id, trusted: !!out.trusted, voice: { cap_minutes: out.voice?.cap_minutes ?? null, used_minutes: Number(out.voice?.used_minutes) || 0 }, for: forKey, at: Date.now(), fp: fingerprint() };
+  const state = { instance_id: out.instance_id, trusted: !!out.trusted, daily: out.daily == null ? !!out.trusted : !!out.daily, voice: { cap_minutes: out.voice?.cap_minutes ?? null, used_minutes: Number(out.voice?.used_minutes) || 0 }, for: forKey, at: Date.now(), fp: fingerprint() };
   saveState(state);
   lastError = null;
   log(`[nookara] registered with ${cfg.nookara_url} as ${out.instance_id}${out.trusted ? ' (trusted)' : ''}`);
@@ -215,4 +218,4 @@ async function registerNow() {
   return out;
 }
 
-module.exports = { loadKey, identity, sign, enabled, registered, trusted, setTrusted, setVoice, voiceQuota, status, call, http, register, registerNow, ownerAttestation, serverPayeeAttestation, start, stop, events, stateOf };
+module.exports = { loadKey, identity, sign, enabled, registered, trusted, setTrusted, dailyAllowed, setDaily, setVoice, voiceQuota, status, call, http, register, registerNow, ownerAttestation, serverPayeeAttestation, start, stop, events, stateOf };
