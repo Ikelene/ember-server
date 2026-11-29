@@ -185,7 +185,7 @@ async function loginNookara(token) {
   const existing = userByPrincipal('v:' + c.sub);
   if (existing?.banned) throw err('banned', 403);
   const user = upsertNookaraUser({ id: c.sub, username: c.username, display_name: c.display_name, pfp: typeof c.pfp === 'string' ? c.pfp : null });
-  // their Nookara plan (`tier` claim: free / pro ...): Server settings > Uploads > Plans whose files never expire
+  // their Nookara plan (`tier` claim: free / pro ...): the homeserver's uploads.never_expire_plans (config.js)
   const tier = typeof c.tier === 'string' && /^[a-z0-9_-]{1,24}$/.test(c.tier) ? c.tier : null;
   if ((user.tier ?? null) !== tier) { db.run('UPDATE users SET tier = ? WHERE id = ?', tier, user.id); user.tier = tier; }
   return finishLogin(user, scp, appClaim(c.app));

@@ -30,6 +30,9 @@ async function person(name) {
   return people[name];
 }
 const settings = body => owner.a.patch(S + '/settings', body);
+// the homeserver's own settings (its admins): config, and the default limits (the whole `defaults` object each time)
+const homeserver = async body => { const r = await owner.a.patch('/api/v1/instance/settings', body); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
+const limits = async defaults => { const r = await owner.a.patch('/api/v2/homeserver/limits', { defaults }); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
 const post = (who, message) => { M._sendLimit.reset(); return who.a.post(`/api/v1/channels/${cid}/messages`, { message }); };
 
 test('setup', async () => {
@@ -93,14 +96,23 @@ test('message rules: longest message, reactions per message, search results', as
   for (const e of ['😀', '😎']) assert.equal((await bob.a.put(`/api/v1/messages/${m.id}/reactions/${encodeURIComponent(e)}`)).status, 200);
   assert.equal((await bob.a.put(`/api/v1/messages/${m.id}/reactions/${encodeURIComponent('🔥')}`)).body.error, 'too_many_reactions');
   await settings({ messages: { max_length: 4000, max_reactions: 20, search_results: 25 } });
-  // the preview proxy reaches outside the chat: instance admins only (bob isn't one, even with Manage server)
+  // the preview proxy reaches outside the chat for the whole homeserver: it is the homeserver's setting. A server that still
+  // sends one (older clients) is not refused, the key is ignored; a server keeps only its on / off switch
   const mgr = (await owner.a.post(S + '/roles', { name: 'mgr', permissions: 4 })).body.role;
   await owner.a.put(`${S}/members/${encodeURIComponent(bob.user.id)}/roles/${mgr.rid}`);
-  assert.equal((await bob.a.patch(S + '/settings', { messages: { preview_proxy: 'https://proxy.example/?limit=1' } })).body.error, 'instance_admin_only');
+  const ignored = await bob.a.patch(S + '/settings', { messages: { preview_proxy: 'https://proxy.example/?limit=1' } });
+  assert.equal(ignored.status, 200);
+  assert.ok(!('preview_proxy' in ignored.body.settings.messages));
+  assert.equal((await settings({ messages: { preview_proxy: 'ftp://nope' } })).status, 200); // (not even looked at)
   assert.equal((await bob.a.patch(S + '/settings', { messages: { link_previews: false } })).status, 200);
   assert.equal((await bob.a.get('/api/v1/unfurl?url=' + encodeURIComponent('https://example.com'))).body.embed, null);
-  assert.equal((await settings({ messages: { link_previews: true, preview_proxy: 'https://proxy.example/?limit=1' } })).status, 200);
-  assert.equal((await settings({ messages: { preview_proxy: 'ftp://nope' } })).body.error, 'invalid_preview_proxy');
+  assert.equal((await settings({ messages: { link_previews: true } })).status, 200);
+  assert.equal((await bob.a.patch('/api/v1/instance/settings', { link_previews: { proxy: 'https://proxy.example/?limit=1' } })).status, 403); // not a homeserver admin
+  assert.equal((await owner.a.patch('/api/v1/instance/settings', { link_previews: { proxy: 'ftp://nope' } })).body.error, 'invalid_preview_proxy');
+  assert.equal((await owner.a.patch('/api/v1/instance/settings', { link_previews: { proxy: 'https://u:p@proxy.example/' } })).body.error, 'invalid_preview_proxy');
+  assert.equal((await homeserver({ link_previews: { proxy: 'https://proxy.example/?limit=1' } })).link_previews.proxy, 'https://proxy.example/?limit=1');
+  assert.equal(require('../src/config').get().link_previews.proxy, 'https://proxy.example/?limit=1');
+  assert.equal((await homeserver({ link_previews: { proxy: '' } })).link_previews.proxy, '');
   assert.equal(require('../src/unfurl').proxied('https://p.example/?url=&limit=5', 'https://a.b/c?d=1'), 'https://p.example/?url=https%3A%2F%2Fa.b%2Fc%3Fd%3D1&limit=5');
   assert.equal(require('../src/unfurl').proxied('https://p.example/get/{url}', 'https://a.b/'), 'https://p.example/get/https%3A%2F%2Fa.b%2F');
   await owner.a.del(`${S}/members/${encodeURIComponent(bob.user.id)}/roles/${mgr.rid}`);
@@ -231,10 +243,31 @@ test('uploads: per minute, files each member keeps, allowed types, expiry, stora
   assert.equal((await up(bob, Buffer.from('hello'), 'notes.txt')).status, 200);
   assert.equal((await up(bob, Buffer.from('%PDF-1.4 x'), 'doc.pdf')).status, 200);
   assert.equal((await up(bob, Buffer.from([0x50, 0x4b, 3, 4, 0]), 'a.zip')).body.error, 'file_type_not_allowed');
-  await settings({ uploads: { types: ['any'], files_per_member: 4 } }); // bob keeps 4 so far
-  assert.equal((await up(bob)).body.error, 'upload_quota');
+  await settings({ uploads: { types: ['any'] } });
+  // files each member keeps, how long files are kept and how much is stored are the homeserver's limits: a server that
+  // still sends them (older clients send the whole section) changes nothing, and nothing is refused
+  const old = await settings({ uploads: { per_minute: 600, files_per_member: 1, expire_days: 1, storage_mb: 1, never_expire_plans: ['pro'], never_expire_roles: ['nope'],
+    compress: true, max_width: 1, max_height: 'x', max_pixels: 1, jpeg_quality: 500, video_compress: true, video_quality: 'ultra', video_max_resolution: 7 } });
+  assert.equal(old.status, 200, JSON.stringify(old.body));
+  assert.deepEqual(Object.keys(old.body.settings.uploads).sort(), ['per_minute', 'types']);
+  assert.deepEqual(old.body.settings.homeserver.uploads, { storage_mb: null, expire_days: null, files_per_member: null, never_expire_plans: [],
+    compress: false, max_width: 1920, max_height: 1920, max_pixels: 50000000, jpeg_quality: 85, video_compress: false, video_quality: 'medium', video_max_resolution: 1080 });
+  assert.equal(old.body.settings.homeserver.domain, require('../src/config').domain());
+  assert.ok(!(await up(bob)).body.expires_at); // bob keeps 4 so far, and a fifth
+  // a value a server saved before the move stays in its row, unused, and a later save does not drop it
+  const before = JSON.parse(db.get('SELECT settings FROM communities WHERE sid = ?', sid).settings);
+  db.run('UPDATE communities SET settings = ? WHERE sid = ?', JSON.stringify({ ...before, uploads: { ...before.uploads, storage_mb: 1, expire_days: 2, compress: true } }), sid);
+  assert.equal(require('../src/settings').get(db.get('SELECT * FROM communities WHERE sid = ?', sid)).uploads.expire_days, null);
+  await settings({ uploads: { per_minute: 599 } });
+  assert.equal(JSON.parse(db.get('SELECT settings FROM communities WHERE sid = ?', sid).settings).uploads.expire_days, 2);
+  await settings({ uploads: { per_minute: 600 } });
+  await limits({ files_per_member: 5 });
+  const full = (await up(bob)).body;
+  assert.equal(full.error, 'plan_limit');
+  assert.equal(full.what, 'files_per_member');
   // expiry: the longest a file is kept; members pick shorter; expired files stop counting and are swept
-  await settings({ uploads: { files_per_member: null, expire_days: 7 } });
+  await limits({ upload_expiry_days: 7 });
+  assert.equal((await owner.a.get(S + '/settings')).body.settings.homeserver.uploads.expire_days, 7);
   const e1 = (await up(bob)).body;
   assert.ok(e1.expires_at > Date.now() + 6.9 * 86400000 && e1.expires_at <= Date.now() + 7 * 86400000);
   const e2 = (await up(bob, PNG, 'pixel.png', { expires_in_days: '1' })).body;
@@ -247,29 +280,51 @@ test('uploads: per minute, files each member keeps, allowed types, expiry, stora
   assert.ok(!fs.existsSync(path.join(dir, 'uploads', rel)));
   const after = (await bob.a.get(`/api/v1/channels/${cid}/messages?limit=5`)).body.messages.find(x => x.id === msg.id);
   assert.equal(after.attachments[0].expired, true);
-  // members with a listed role keep their files
-  const keeper = (await owner.a.post(S + '/roles', { name: 'keeper' })).body.role;
-  await settings({ uploads: { never_expire_roles: [keeper.rid] } });
-  assert.ok((await up(bob)).body.expires_at > Date.now());
-  await owner.a.put(`${S}/members/${encodeURIComponent(bob.user.id)}/roles/${keeper.rid}`);
-  assert.ok(!(await up(bob)).body.expires_at);
-  assert.equal((await owner.a.patch(S + '/settings', { uploads: { never_expire_roles: ['nope'] } })).body.error, 'invalid_roles');
+  // accounts on a plan the homeserver lists keep their files (the plan is the account's Nookara `tier`)
+  assert.equal((await owner.a.patch('/api/v1/instance/settings', { uploads: { never_expire_plans: ['Not A Plan!'] } })).body.error, 'invalid_plans');
+  assert.deepEqual((await homeserver({ uploads: { never_expire_plans: ['Pro', 'pro'] } })).uploads.never_expire_plans, ['pro']);
+  const c = db.get('SELECT * FROM communities WHERE sid = ?', sid), bobRow = require('../src/auth').userById(bob.user.id);
+  const rules = require('../src/settings').get(c).uploads;
+  assert.deepEqual(rules.never_expire_plans, ['pro']);
+  assert.ok((await uploads.acceptUpload(c, { ...bobRow, tier: 'free' }, PNG, 'p.png', rules)).expires_at > Date.now());
+  assert.ok(!(await uploads.acceptUpload(c, { ...bobRow, tier: 'Pro' }, PNG, 'p.png', rules)).expires_at);
+  await homeserver({ uploads: { never_expire_plans: [] } });
   // storage limit
-  await settings({ uploads: { expire_days: null, storage_mb: 1 } });
+  await limits({ storage_mb: 1 });
   assert.equal((await up(bob, Buffer.alloc(1100 * 1024, 7), 'big.bin')).body.error, 'storage_full');
-  await settings({ uploads: { storage_mb: null } });
+  await limits({});
+  assert.equal((await owner.a.get(S + '/settings')).body.settings.homeserver.uploads.storage_mb, null);
 });
 
 test('uploads: image compression resizes big pictures and refuses ones over the pixel limit', { skip: !require('../src/images').available() && 'sharp is not installed' }, async () => {
   const sharp = require('sharp');
   const big = await sharp({ create: { width: 800, height: 400, channels: 3, background: '#c33' } }).jpeg().toBuffer();
-  await settings({ uploads: { compress: true, max_width: 200, max_height: 200, max_pixels: 1000000, jpeg_quality: 60 } });
+  // a server can't turn it on: it is the homeserver's work
+  await settings({ uploads: { compress: true, max_width: 200, max_height: 200 } });
+  assert.equal((await owner.a.raw('POST', `/api/v1/media/upload?sid=${sid}&cid=${cid}`, form(big, 'red.jpg'))).body.width, 800);
+  const hs = await homeserver({ uploads: { image: { compress: true, max_width: 200, max_height: 200, max_pixels: 1000000, jpeg_quality: 60 } } });
+  assert.equal(hs.image_compression_available, true);
+  assert.deepEqual(hs.uploads.image, { compress: true, max_width: 200, max_height: 200, max_pixels: 1000000, jpeg_quality: 60 });
   const r = (await owner.a.raw('POST', `/api/v1/media/upload?sid=${sid}&cid=${cid}`, form(big, 'red.jpg'))).body;
   assert.equal(r.width, 200);
   assert.equal(r.height, 100);
-  await settings({ uploads: { max_pixels: 100000 } });
+  assert.equal((await homeserver({ uploads: { image: { max_pixels: 100000 } } })).uploads.image.max_width, 200); // (a partial block changes only what it names)
   assert.equal((await owner.a.raw('POST', `/api/v1/media/upload?sid=${sid}&cid=${cid}`, form(big, 'red.jpg'))).body.error, 'image_too_large');
-  await settings({ uploads: { compress: false } });
+  await homeserver({ uploads: { image: { compress: false } } });
+});
+
+test('homeserver settings: image compression values are checked', async () => {
+  const bad = async (image, code) => assert.equal((await owner.a.patch('/api/v1/instance/settings', { uploads: { image } })).body.error, code);
+  await bad({ compress: 'yes' }, 'invalid_compress');
+  await bad({ max_width: 8 }, 'invalid_image_size');
+  await bad({ max_height: 20000 }, 'invalid_image_size');
+  await bad({ max_pixels: 5 }, 'invalid_image_size');
+  await bad({ jpeg_quality: 0 }, 'invalid_jpeg_quality');
+  assert.equal((await owner.a.patch('/api/v1/instance/settings', { uploads: 'all' })).body.error, 'invalid_uploads');
+  const v = (await owner.a.get('/api/v1/instance/settings')).body;
+  assert.equal(typeof v.image_compression_available, 'boolean');
+  assert.equal(typeof v.video_compression_available, 'boolean');
+  assert.equal(v.uploads.image.compress, false);
 });
 
 test('dashboard: counts, health, storage and top channels', async () => {

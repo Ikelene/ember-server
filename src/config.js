@@ -28,6 +28,16 @@ const DEFAULTS = {
   nookara_registration: 'auto', tags: [],
   // who may create servers here (PROTOCOL §5a): instance admins always may. per_account: how many one account may own (null = no cap)
   creation: { mode: 'admins', allowlist: [], per_account: null },
+  // what uploads cost the homeserver, so it decides (not each server): files of accounts on these Nookara plans never expire,
+  // pictures are made smaller (images.js, needs sharp), videos are compressed (video.js, needs ffmpeg). How much a server may
+  // store, how long files are kept and how many each member keeps are limits (limits.js: storage_mb, upload_expiry_days, files_per_member)
+  uploads: {
+    never_expire_plans: [],
+    image: { compress: false, max_width: 1920, max_height: 1920, max_pixels: 50000000, jpeg_quality: 85 },
+    video: { compress: false, quality: 'medium', max_resolution: 1080 }, // quality low / medium / high; max_resolution = the shorter side ("720p"), null = as sent
+  },
+  // link previews (unfurl.js) are fetched by the homeserver; proxy: fetch them through this address ('' = directly)
+  link_previews: { proxy: '' },
 };
 const CREATION_MODES = ['admins', 'allowlist', 'request', 'anyone'];
 // client-neutral invite links (https://<domain>/i/<slug>/<code>): the "Open in" buttons of the invite page. In a url
@@ -104,6 +114,49 @@ function sanitizeInvites(v, bad) {
     else bad('invalid_invites');
   }
   return o;
+}
+
+// uploads: { never_expire_plans?, image?: { compress, max_width, max_height, max_pixels, jpeg_quality }, video?: { compress, quality, max_resolution } }
+function sanitizeUploads(v, bad) {
+  const o = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) { bad('invalid_uploads'); return o; }
+  const int = (x, min, max) => Number.isInteger(x) && x >= min && x <= max;
+  if (v.never_expire_plans !== undefined) {
+    const l = v.never_expire_plans;
+    if (Array.isArray(l) && l.length <= 10 && l.every(x => typeof x === 'string' && /^[a-z0-9_-]{1,24}$/.test(x.trim().toLowerCase()))) o.never_expire_plans = [...new Set(l.map(x => x.trim().toLowerCase()))];
+    else bad('invalid_plans');
+  }
+  if (v.image !== undefined) {
+    const i = v.image, img = {};
+    if (!i || typeof i !== 'object' || Array.isArray(i)) bad('invalid_uploads');
+    else {
+      if (i.compress !== undefined) { if (typeof i.compress === 'boolean') img.compress = i.compress; else bad('invalid_compress'); }
+      for (const k of ['max_width', 'max_height']) if (i[k] !== undefined) { if (int(i[k], 16, 16384)) img[k] = i[k]; else bad('invalid_image_size'); }
+      if (i.max_pixels !== undefined) { if (int(i.max_pixels, 10000, 1e9)) img.max_pixels = i.max_pixels; else bad('invalid_image_size'); }
+      if (i.jpeg_quality !== undefined) { if (int(i.jpeg_quality, 1, 100)) img.jpeg_quality = i.jpeg_quality; else bad('invalid_jpeg_quality'); }
+      o.image = img;
+    }
+  }
+  if (v.video !== undefined) {
+    const i = v.video, vid = {}, V = require('./video');
+    if (!i || typeof i !== 'object' || Array.isArray(i)) bad('invalid_uploads');
+    else {
+      if (i.compress !== undefined) { if (typeof i.compress === 'boolean') vid.compress = i.compress; else bad('invalid_video_compress'); }
+      if (i.quality !== undefined) { if (typeof i.quality === 'string' && Object.hasOwn(V.QUALITIES, i.quality)) vid.quality = i.quality; else bad('invalid_video_quality'); }
+      if (i.max_resolution !== undefined) { if (i.max_resolution === null || V.RESOLUTIONS.includes(i.max_resolution)) vid.max_resolution = i.max_resolution; else bad('invalid_video_resolution'); }
+      o.video = vid;
+    }
+  }
+  return o;
+}
+// link_previews.proxy: an http(s) address the previews are fetched through; '' / null = none
+function sanitizeLinkPreviews(v, bad) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) { bad('invalid_link_previews'); return {}; }
+  if (v.proxy === undefined) return {};
+  if (v.proxy === '' || v.proxy === null) return { proxy: '' };
+  let u = null; try { u = typeof v.proxy === 'string' && v.proxy.length <= 500 ? new URL(v.proxy.trim()) : null; } catch { u = null; }
+  if (u && ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password) return { proxy: v.proxy.trim() };
+  bad('invalid_preview_proxy'); return {};
 }
 
 // validate a (partial) settings object. loose = ignore unknown keys / bad values quietly (hand-edited file)
@@ -199,6 +252,8 @@ function sanitize(p, loose = false) {
       out.creation = c;
     } else bad('invalid_creation');
   }
+  if (p.uploads !== undefined) out.uploads = sanitizeUploads(p.uploads, bad);
+  if (p.link_previews !== undefined) out.link_previews = sanitizeLinkPreviews(p.link_previews, bad);
   if (p.tags !== undefined) {
     const ok = Array.isArray(p.tags) && p.tags.length <= 8 && p.tags.every(t => typeof t === 'string' && t.trim().length >= 1 && t.trim().length <= 24 && !t.includes(','));
     if (ok) out.tags = [...new Set(p.tags.map(t => t.trim().toLowerCase()))]; else bad('invalid_tags');
@@ -214,6 +269,8 @@ function get() {
   v.limits = { defaults: data.limits?.defaults || {}, tiers: data.limits?.tiers || [] };
   v.invites = { url_base: data.invites?.url_base || null, clients: data.invites?.clients || DEFAULT_INVITE_CLIENTS };
   v.branding = data.branding || {};
+  v.uploads = uploadsOf(data.uploads);
+  v.link_previews = { proxy: data.link_previews?.proxy || '' };
   if (env('NOOKARA_URL')) v.nookara_url = normalizeOrigin(env('NOOKARA_URL')) || v.nookara_url;
   v.public_url = normalizeOrigin(env('PUBLIC_URL') || v.public_url || `http://localhost:${PORT}`);
   v.nookara_url = normalizeOrigin(v.nookara_url);
@@ -238,6 +295,11 @@ function get() {
   v.ember_clients = [...new Set([...(data.ember_clients || AS.DEFAULT_CLIENTS), v.public_url])];
   return v;
 }
+const uploadsOf = u => ({
+  never_expire_plans: u?.never_expire_plans || [],
+  image: { ...DEFAULTS.uploads.image, ...(u?.image || {}) },
+  video: { ...DEFAULTS.uploads.video, ...(u?.video || {}) },
+});
 // EMBER_ACCOUNTS_MODE ("velora" still means nookara), or null
 function envMode() { const m = readMode(env('ACCOUNTS_MODE')); return ['nookara', 'local'].includes(m) ? m : null; }
 // the mode this process booted with (switching needs a restart)
@@ -264,6 +326,11 @@ function update(patch) {
   if (clean.invites) { clean.invites = { ...(data.invites || {}), ...clean.invites }; for (const k of ['url_base', 'clients']) if (clean.invites[k] === null) delete clean.invites[k]; }
   if (clean.federation) clean.federation = FS.merge(data.federation || {}, clean.federation);
   if (clean.social) clean.social = { ...(data.social || {}), ...clean.social };
+  if (clean.uploads) { // (a partial image / video block changes only what it names)
+    const cur = data.uploads || {};
+    clean.uploads = { ...cur, ...clean.uploads, ...(clean.uploads.image ? { image: { ...(cur.image || {}), ...clean.uploads.image } } : {}), ...(clean.uploads.video ? { video: { ...(cur.video || {}), ...clean.uploads.video } } : {}) };
+  }
+  if (clean.link_previews) clean.link_previews = { ...(data.link_previews || {}), ...clean.link_previews };
   // the old accounts_mode / registration settings edit the accounts block (a value that only repeats what the block already
   // says changes nothing: old admin pages send whole forms back)
   let acc = AS.complete(data.accounts || {});
@@ -320,6 +387,9 @@ function adminView() {
     nookara_url: v.nookara_url, registration: v.registration, max_upload_mb: v.max_upload_mb, max_backups: v.max_backups,
     youtube: v.youtube, nookara_registration: v.nookara_registration, tags: v.tags, ember_clients: v.ember_clients,
     push: v.push, invites: v.invites,
+    // what uploads and link previews cost the homeserver (storage / expiry / files per member: GET /api/v2/homeserver/limits)
+    uploads: v.uploads, link_previews: v.link_previews,
+    image_compression_available: require('./images').available(), video_compression_available: require('./video').available(),
     bridges: { discord_oauth: v.bridges.discord_oauth ? { client_id: v.bridges.discord_oauth.client_id, has_secret: !!v.bridges.discord_oauth.client_secret } : null, discord_shards: v.bridges.discord_shards },
     voice: { cf_app_id: v.voice.cf_app_id, has_app_secret: !!v.voice.cf_app_secret, cf_turn_key_id: v.voice.cf_turn_key_id, has_turn_token: !!v.voice.cf_turn_token },
   });

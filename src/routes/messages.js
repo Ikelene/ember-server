@@ -53,7 +53,7 @@ function register(app) {
       if (!(snap.chPerms(ch, req.user.id) & P.ATTACH)) throw err('no_attach_permission', 403);
     } else if (!snap.can(req.user.id, P.ATTACH)) throw err('no_attach_permission', 403);
     if (L.limit('max_upload_mb', c.id) === 0) throw L.planFeature('max_upload_mb', c.id);
-    const rules = count ? uploads.beforeUpload(c, snap, req.user) : require('../settings').get(c).uploads; // Server settings > Uploads: per minute, files each member keeps, storage
+    const rules = count ? uploads.beforeUpload(c, snap, req.user) : require('../settings').get(c).uploads; // per minute and file types (the server's), files each member keeps, storage, compression (the homeserver's)
     return { maxMb: C.effectiveUploadMax(c, snap, req.user), c, rules, sealed };
   }
   // (the homeserver's own max_upload_mb with nothing else set is not a plan: that stays 413)

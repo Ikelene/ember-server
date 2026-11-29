@@ -1,5 +1,5 @@
 'use strict';
-// Video compression for uploads (Server settings > Uploads > Compress videos, PROTOCOL §11.2). Uses ffmpeg when it is installed
+// Video compression for uploads (the homeserver's setting: config.js uploads.video, PROTOCOL §11.2). Uses ffmpeg when it is installed
 // (EMBER_FFMPEG, else `ffmpeg` on the PATH): a server without it still takes videos, just as they came. A video goes through
 // ffmpeg in a child process (no shell), from a file to a file under DATA_DIR/tmp-video, one at a time, at low priority, and comes
 // out as mp4 (H.264 + AAC, playable while it loads) with its metadata (location, device) gone. Whatever goes wrong (no ffmpeg, a

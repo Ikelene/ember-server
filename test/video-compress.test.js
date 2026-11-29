@@ -1,5 +1,5 @@
 'use strict';
-// Server settings > Uploads > Compress videos (PROTOCOL §6.4, §11.2): the settings, and a video going through ffmpeg (video.js).
+// Homeserver settings > Uploads & storage > Compress videos (PROTOCOL §5, §11.2): the settings, and a video going through ffmpeg (video.js).
 // The tests that transcode are skipped when ffmpeg isn't installed.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -36,7 +36,8 @@ test.before(async () => {
 });
 test.after(async () => { await inst.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
-const settings = async body => { const r = await owner.a.patch(S + '/settings', body); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.settings; };
+// the homeserver's video settings (config.json uploads.video): { compress?, quality?, max_resolution? } -> the block as saved
+const videoSettings = async video => { const r = await owner.a.patch('/api/v1/instance/settings', { uploads: { video } }); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.uploads.video; };
 // the upload's raw answer: { status, text, body }
 async function up(buf, name) {
   const r = await fetch(`${inst.url}/api/v1/media/upload?sid=${sid}&cid=${cid}`, { method: 'POST', headers: { Authorization: 'Bearer ' + owner.session }, body: form(buf, name) });
@@ -53,25 +54,30 @@ test('setup', async () => {
   sid = d.server.sid; cid = d.channels.find(c => c.type === 'text').cid; S = `/api/v1/servers/${sid}`;
 });
 
-test('settings: off by default, quality and resolution are checked', async () => {
-  const s = (await owner.a.get(S + '/settings')).body.settings;
-  assert.equal(s.uploads.video_compress, false);
-  assert.equal(s.uploads.video_quality, 'medium');
-  assert.equal(s.uploads.video_max_resolution, 1080);
+test('settings: homeserver settings, off by default, quality and resolution are checked', async () => {
+  const v = (await owner.a.get('/api/v1/instance/settings')).body;
+  assert.deepEqual(v.uploads.video, { compress: false, quality: 'medium', max_resolution: 1080 });
+  assert.equal(v.video_compression_available, HAS);
+  const s = (await owner.a.get(S + '/settings')).body.settings; // a server reads what applies, and can't change it
+  assert.ok(!('video_compress' in s.uploads));
+  assert.deepEqual([s.homeserver.uploads.video_compress, s.homeserver.uploads.video_quality, s.homeserver.uploads.video_max_resolution], [false, 'medium', 1080]);
   assert.equal(s.video_compression_available, HAS);
-  const bad = async (patch, code) => { const r = await owner.a.patch(S + '/settings', { uploads: patch }); assert.equal(r.status, 400); assert.equal(r.body.error, code); };
-  await bad({ video_compress: 'yes' }, 'invalid_video_compress');
-  await bad({ video_quality: 'ultra' }, 'invalid_video_quality');
-  await bad({ video_quality: 'constructor' }, 'invalid_video_quality');
-  await bad({ video_quality: 28 }, 'invalid_video_quality');
-  await bad({ video_max_resolution: 721 }, 'invalid_video_resolution');
-  await bad({ video_max_resolution: '720' }, 'invalid_video_resolution');
-  await bad({ video_compress: true, video_quality: 'nope' }, 'invalid_video_quality');
-  assert.equal((await owner.a.get(S + '/settings')).body.settings.uploads.video_compress, false); // (nothing saved from a bad patch)
-  const saved = await settings({ uploads: { video_compress: true, video_quality: 'low', video_max_resolution: null } });
-  assert.deepEqual([saved.uploads.video_compress, saved.uploads.video_quality, saved.uploads.video_max_resolution], [true, 'low', null]);
-  for (const r of [360, 480, 720, 1080, 1440, 2160]) await settings({ uploads: { video_max_resolution: r } });
-  await settings({ uploads: { video_compress: false, video_quality: 'medium', video_max_resolution: 1080 } });
+  const ignored = await owner.a.patch(S + '/settings', { uploads: { video_compress: true, video_quality: 'ultra', video_max_resolution: 721 } });
+  assert.equal(ignored.status, 200);
+  assert.equal(ignored.body.settings.homeserver.uploads.video_compress, false);
+  const bad = async (video, code) => { const r = await owner.a.patch('/api/v1/instance/settings', { uploads: { video } }); assert.equal(r.status, 400); assert.equal(r.body.error, code); };
+  await bad({ compress: 'yes' }, 'invalid_video_compress');
+  await bad({ quality: 'ultra' }, 'invalid_video_quality');
+  await bad({ quality: 'constructor' }, 'invalid_video_quality');
+  await bad({ quality: 28 }, 'invalid_video_quality');
+  await bad({ max_resolution: 721 }, 'invalid_video_resolution');
+  await bad({ max_resolution: '720' }, 'invalid_video_resolution');
+  await bad({ compress: true, quality: 'nope' }, 'invalid_video_quality');
+  assert.equal((await owner.a.get('/api/v1/instance/settings')).body.uploads.video.compress, false); // (nothing saved from a bad patch)
+  assert.deepEqual(await videoSettings({ compress: true, quality: 'low', max_resolution: null }), { compress: true, quality: 'low', max_resolution: null });
+  assert.equal((await owner.a.get(S + '/settings')).body.settings.homeserver.uploads.video_compress, true);
+  for (const r of [360, 480, 720, 1080, 1440, 2160]) assert.equal((await videoSettings({ max_resolution: r })).quality, 'low'); // (a partial block changes only what it names)
+  await videoSettings({ compress: false, quality: 'medium', max_resolution: 1080 });
 });
 
 test('the ffmpeg arguments: quality presets, scale down only, no shell', () => {
@@ -95,7 +101,7 @@ test('off: a video is stored as it was sent', { skip: noFfmpeg }, async () => {
 });
 
 test('on: a smaller mp4 is stored, and the answer describes it', { skip: noFfmpeg }, async () => {
-  await settings({ uploads: { video_compress: true, video_quality: 'low', video_max_resolution: 360 } });
+  await videoSettings({ compress: true, quality: 'low', max_resolution: 360 });
   const r = await up(clip, 'holiday.mov');
   assert.equal(r.status, 200, r.text);
   assert.match(r.text, /^ +\{/); // (kept alive with spaces while ffmpeg worked)
@@ -119,9 +125,9 @@ test('on: a smaller mp4 is stored, and the answer describes it', { skip: noFfmpe
 });
 
 test('on: a small video is not made bigger', { skip: noFfmpeg }, async () => {
-  await settings({ uploads: { video_quality: 'high', video_max_resolution: null } });
+  await videoSettings({ quality: 'high', max_resolution: null });
   const small = (await stored((await up(clip, 'a.mov')).body.url)); // (already compressed once at "high")
-  await settings({ uploads: { video_quality: 'high', video_max_resolution: 2160 } }); // nothing to scale down, same quality again
+  await videoSettings({ quality: 'high', max_resolution: 2160 }); // nothing to scale down, same quality again
   const r = await up(small, 'again.mp4');
   assert.equal(r.status, 200, r.text);
   assert.ok(r.body.size <= small.length);
@@ -129,7 +135,7 @@ test('on: a small video is not made bigger', { skip: noFfmpeg }, async () => {
 });
 
 test('on: uploads in pieces are compressed too', { skip: noFfmpeg }, async () => {
-  await settings({ uploads: { video_quality: 'low', video_max_resolution: 360 } });
+  await videoSettings({ quality: 'low', max_resolution: 360 });
   const start = await owner.a.post(`/api/v1/media/upload/chunked?sid=${sid}&cid=${cid}`, { size: clip.length, filename: 'pieces.mov' });
   assert.equal(start.status, 200, JSON.stringify(start.body));
   const id = start.body.upload_id;
@@ -166,7 +172,7 @@ test('on: a transcode that runs out of time keeps the original', { skip: noFfmpe
 test('on, but ffmpeg is not installed: videos are stored as sent', async () => {
   process.env.EMBER_FFMPEG = path.join(dir, 'no-such-ffmpeg');
   try {
-    await settings({ uploads: { video_compress: true } });
+    await videoSettings({ compress: true });
     assert.equal((await owner.a.get(S + '/settings')).body.settings.video_compression_available, false);
     const mov = clip || Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypqt  '), Buffer.alloc(2000, 5)]);
     const r = await up(mov, 'plain.mov');

@@ -1,8 +1,10 @@
 'use strict';
 // Server settings: one JSON object per community (communities.settings) for joining, message rules, AutoMod, the audit log and
-// uploads. GET / PATCH /api/v1/servers/:sid/settings (Manage server). Two keys reach outside the chat, so only instance admins
-// change them: the link-preview proxy and AutoMod's word-list file on the server. The server's limits (limits.js) cap a few
-// numbers (members, files per member, how long files are kept, total storage); a saved number above the cap counts as the cap.
+// uploads. GET / PATCH /api/v1/servers/:sid/settings (Manage server). One key reaches outside the chat, so only instance admins
+// change it: AutoMod's word-list file on the server. What costs the homeserver is the homeserver's to set, not a server's: how
+// much is stored, how long files are kept and how many each member keeps are limits (limits.js), image / video compression,
+// the plans whose files never expire and the link-preview proxy are homeserver settings (config.js uploads, link_previews).
+// get(c).uploads still carries all of those, as they apply. The member cap (limits.js) caps join.max_members.
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
@@ -15,18 +17,13 @@ const DEFAULTS = {
   // them) / none / allowlist (domains, "*.domain" for everything under one). remote_min_age_days: their homeserver must have
   // been seen for this long before they can join; a moderator's invite skips that while remote_invite_bypass is on.
   join: { allowlist: [], max_members: null, default_roles: [], remote_accounts: { mode: 'inherit', list: [] }, remote_min_age_days: 3, remote_invite_bypass: true }, // (+ password_hash, never shown)
-  messages: { max_length: 4000, search_results: 25, max_reactions: 20, link_previews: true, preview_proxy: '' },
+  messages: { max_length: 4000, search_results: 25, max_reactions: 20, link_previews: true },
   automod: {
     words_enabled: false, words: [], word_file: '', whole_word: true, match_case: false, timeout_seconds: 60, exempt_roles: [],
     spam_enabled: false, spam_per_minute: null, spam_burst: null, spam_pause_seconds: null, // null = SPAM_DEFAULTS
   },
   audit: { enabled: true, retention_days: 90, retention: {} }, // retention: { category: days } overrides
-  uploads: {
-    per_minute: 30, files_per_member: null, types: ['any'], expire_days: null, never_expire_plans: [], never_expire_roles: [], storage_mb: null,
-    compress: false, max_width: 1920, max_height: 1920, max_pixels: 50000000, jpeg_quality: 85,
-    // videos (video.js): quality low / medium / high; max resolution = the shorter side ("720p"), null = as sent
-    video_compress: false, video_quality: 'medium', video_max_resolution: 1080,
-  },
+  uploads: { per_minute: 30, types: ['any'] },
   // Danger zone > Advanced (owner only): bots' alias messages show with no alias mark, under a matching member's name colour and
   // profile (messages.js aliasFor). Never exported or imported: it has to be turned on by hand on each server.
   advanced: { unmarked_aliases: false },
@@ -38,13 +35,36 @@ const AUDIT_CATEGORIES = ['user_moderation', 'role_management', 'channel_managem
 const FILE_TYPES = ['any', 'images', 'videos', 'audio', 'pdf', 'text', 'archives'];
 const MSG_MAX = 4000; // messages.js MSG_MAX: the most any server allows
 const SECTIONS = Object.keys(DEFAULTS);
+// settings a server used to have that are the homeserver's now. A value saved back then stays in the row and is not used;
+// a PATCH that still sends one (older clients send whole sections) is not an error, the key is ignored.
+const MOVED = {
+  messages: ['preview_proxy'],
+  uploads: ['files_per_member', 'expire_days', 'never_expire_plans', 'never_expire_roles', 'storage_mb', 'compress', 'max_width', 'max_height', 'max_pixels', 'jpeg_quality', 'video_compress', 'video_quality', 'video_max_resolution'],
+};
 
-function raw(c) {
+// the row as saved (with the defaults), moved keys included
+function stored(c) {
   let s = {};
   try { s = JSON.parse(c?.settings || '{}') || {}; } catch { s = {}; }
   const out = {};
   for (const k of SECTIONS) out[k] = { ...DEFAULTS[k], ...(s[k] && typeof s[k] === 'object' ? s[k] : {}) };
   return out;
+}
+// the server's own settings
+function raw(c) {
+  const out = stored(c);
+  for (const [sec, keys] of Object.entries(MOVED)) for (const k of keys) delete out[sec][k];
+  return out;
+}
+// what the homeserver applies to a server's uploads, in the names uploads.js / video.js read
+function homeserverUploads(c) {
+  const l = require('./limits').effective(c?.id ?? null), u = config.get().uploads;
+  return {
+    storage_mb: l.storage_mb, expire_days: l.upload_expiry_days || null, files_per_member: l.files_per_member, // (0 days = keep forever)
+    never_expire_plans: u.never_expire_plans,
+    compress: u.image.compress, max_width: u.image.max_width, max_height: u.image.max_height, max_pixels: u.image.max_pixels, jpeg_quality: u.image.jpeg_quality,
+    video_compress: u.video.compress, video_quality: u.video.quality, video_max_resolution: u.video.max_resolution,
+  };
 }
 // a plan number caps a saved one: null (unlimited) on the plan = the saved value, null saved = the plan's
 const capped = (saved, plan) => (plan == null ? saved : saved == null ? plan : Math.min(saved, plan));
@@ -58,9 +78,7 @@ const planCaps = c => {
 function get(c) {
   const s = raw(c), p = planCaps(c);
   s.join.max_members = capped(s.join.max_members, p.member_cap);
-  s.uploads.files_per_member = capped(s.uploads.files_per_member, p.files_per_member);
-  s.uploads.expire_days = capped(s.uploads.expire_days, p.upload_expiry_days);
-  s.uploads.storage_mb = capped(s.uploads.storage_mb, p.storage_mb);
+  s.uploads = { ...s.uploads, ...homeserverUploads(c) };
   s.messages.max_length = Math.min(Math.max(s.messages.max_length || MSG_MAX, 1), MSG_MAX);
   const a = s.automod;
   s.spam = { per_minute: a.spam_per_minute ?? SPAM_DEFAULTS.per_minute, burst: a.spam_burst ?? SPAM_DEFAULTS.burst, pause_seconds: a.spam_pause_seconds ?? SPAM_DEFAULTS.pause_seconds };
@@ -76,6 +94,8 @@ function view(c, me) {
     remote_min_age_floor_days: config.get().federation.min_age_floor_days, // the homeserver's floor under join.remote_min_age_days
     spam_defaults: SPAM_DEFAULTS, plan: managed.active() ? planCaps(c) : null, // (old clients; `limits` is what applies now, PROTOCOL §19)
     ...(c?.id ? { limits: require('./limits').view(c) } : {}),
+    // read-only: what the homeserver applies here (its admins change it, PROTOCOL §5, §19)
+    homeserver: { domain: config.domain(), uploads: homeserverUploads(c) },
     image_compression_available: require('./images').available(),
     video_compression_available: require('./video').available(),
     instance_admin: !!me && require('./auth').isAdmin(me), audit_categories: AUDIT_CATEGORIES, file_types: FILE_TYPES,
@@ -102,13 +122,6 @@ function strList(v, { max, len, code, re, lower = true }) {
     if (!out.includes(t)) out.push(t);
   }
   return out;
-}
-function httpUrl(v, code) {
-  if (v === '' || v === null) return '';
-  if (typeof v !== 'string' || v.length > 500) throw bad(code);
-  let u; try { u = new URL(v.trim()); } catch { throw bad(code); }
-  if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw bad(code);
-  return v.trim();
 }
 // a file under the data folder (never anywhere else on the machine)
 function dataFile(v, code) {
@@ -154,7 +167,6 @@ const SECTION_RULES = {
     search_results: v => int(v, 1, 100, 'invalid_search_results'),
     max_reactions: v => int(v, 1, 50, 'invalid_max_reactions'),
     link_previews: v => bool(v, 'invalid_link_previews'),
-    preview_proxy: v => httpUrl(v, 'invalid_preview_proxy'),
   },
   automod: {
     words_enabled: v => bool(v, 'invalid_automod'),
@@ -181,20 +193,7 @@ const SECTION_RULES = {
   },
   uploads: {
     per_minute: v => int(v, 1, 600, 'invalid_uploads_per_minute'),
-    files_per_member: v => int(v, 1, 1e6, 'invalid_files_per_member', true),
     types: v => { const t = strList(v, { max: FILE_TYPES.length, len: 12, code: 'invalid_file_types' }); if (t.some(x => !FILE_TYPES.includes(x))) throw bad('invalid_file_types'); return !t.length || t.includes('any') ? ['any'] : t; },
-    expire_days: v => int(v, 1, 3650, 'invalid_expire_days', true),
-    never_expire_plans: v => strList(v, { max: 10, len: 24, code: 'invalid_plans', re: /^[a-z0-9_-]+$/ }),
-    never_expire_roles: (v, ctx) => roleList(v, ctx.snap, ctx.me, { grantable: false }),
-    storage_mb: v => int(v, 1, 1e8, 'invalid_storage_mb', true),
-    compress: v => bool(v, 'invalid_compress'),
-    max_width: v => int(v, 16, 16384, 'invalid_image_size'),
-    max_height: v => int(v, 16, 16384, 'invalid_image_size'),
-    max_pixels: v => int(v, 10000, 1e9, 'invalid_image_size'),
-    jpeg_quality: v => int(v, 1, 100, 'invalid_jpeg_quality'),
-    video_compress: v => bool(v, 'invalid_video_compress'),
-    video_quality: v => { if (typeof v !== 'string' || !Object.hasOwn(require('./video').QUALITIES, v)) throw bad('invalid_video_quality'); return v; },
-    video_max_resolution: v => { if (v !== null && !require('./video').RESOLUTIONS.includes(v)) throw bad('invalid_video_resolution'); return v; },
   },
   advanced: {
     unmarked_aliases: v => bool(v, 'invalid_unmarked_aliases'),
@@ -203,7 +202,7 @@ const SECTION_RULES = {
     allow_cloning: v => bool(v, 'invalid_allow_cloning'),
   },
 };
-const ADMIN_ONLY = { messages: ['preview_proxy'], automod: ['word_file'] };
+const ADMIN_ONLY = { automod: ['word_file'] };
 const OWNER_ONLY = { advanced: ['unmarked_aliases'] }; // the server owner and nobody else (not Administrator, not instance admins)
 const JOIN_POLICIES = ['open', 'request', 'password', 'allowlist', 'invite'];
 
@@ -211,7 +210,7 @@ const JOIN_POLICIES = ['open', 'request', 'password', 'allowlist', 'invite'];
 // -> { changed: [section or key names] }. Throws API errors; nothing is saved unless all of it is valid.
 async function update(c, snap, me, body = {}) {
   const auth = require('./auth');
-  const cur = raw(c), next = JSON.parse(JSON.stringify(cur)), changed = new Set(), ctx = { snap, me };
+  const cur = raw(c), next = JSON.parse(JSON.stringify(stored(c))), changed = new Set(), ctx = { snap, me };
   const admin = auth.isAdmin(me);
   for (const sec of SECTIONS) {
     const patch = body[sec];
@@ -219,7 +218,7 @@ async function update(c, snap, me, body = {}) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw bad('invalid_' + sec);
     for (const [k, v] of Object.entries(patch)) {
       const rule = SECTION_RULES[sec][k];
-      if (!rule) continue; // unknown keys are ignored (older / newer clients)
+      if (!rule) continue; // unknown keys are ignored (older / newer clients), and so are the ones that moved to the homeserver
       const val = rule(v, ctx);
       if (JSON.stringify(val) === JSON.stringify(cur[sec][k])) continue;
       if (ADMIN_ONLY[sec]?.includes(k) && !admin) throw err('instance_admin_only', 403, { setting: k });
@@ -250,10 +249,10 @@ async function update(c, snap, me, body = {}) {
 }
 
 // ---------- export / import (PROTOCOL §9) ----------
-// what an export carries: everything but the join password and the two settings that point at this machine
+// what an export carries: everything but the join password and the setting that points at this machine
 function exportable(c) {
   const s = raw(c);
-  delete s.join.password_hash; delete s.messages.preview_proxy; delete s.automod.word_file; delete s.advanced;
+  delete s.join.password_hash; delete s.automod.word_file; delete s.advanced;
   return s;
 }
 // an export's settings -> what gets saved (each value checked like a PATCH; a bad one is left at its default). mapRid: old rid -> new
@@ -266,8 +265,8 @@ function imported(obj, mapRid) {
     if (!src || typeof src !== 'object' || sec === 'advanced') continue; // Danger zone settings never come in with an import
     out[sec] = {};
     for (const [k, v] of Object.entries(src)) {
-      if ((sec === 'messages' && k === 'preview_proxy') || (sec === 'automod' && k === 'word_file')) continue;
-      if ((sec === 'join' && k === 'default_roles') || (sec === 'automod' && k === 'exempt_roles') || (sec === 'uploads' && k === 'never_expire_roles')) { out[sec][k] = roles(v); continue; }
+      if (sec === 'automod' && k === 'word_file') continue;
+      if ((sec === 'join' && k === 'default_roles') || (sec === 'automod' && k === 'exempt_roles')) { out[sec][k] = roles(v); continue; }
       const rule = SECTION_RULES[sec][k];
       if (!rule) continue;
       try { out[sec][k] = rule(v, {}); } catch { /* keep the default */ }

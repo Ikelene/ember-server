@@ -195,7 +195,8 @@ const recent = new Map(); // user id -> upload times in the last minute
 // what one server's uploads take (uploads from before they were tied to a server belong to none); without one: everything
 const storageUsed = cid => (cid == null ? db.get('SELECT COALESCE(SUM(size), 0) AS n FROM uploads').n : db.get('SELECT COALESCE(SUM(size), 0) AS n FROM uploads WHERE community_id = ?', cid).n);
 const keptBy = userId => db.get('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)', userId, now()).n;
-// before the file is read: uploads per minute, files each member can keep, total storage. -> the uploads settings
+// before the file is read: uploads per minute (the server's), files each member can keep and total storage (the homeserver's
+// limits). -> the uploads settings in force (settings.get: the server's own + what the homeserver applies)
 function beforeUpload(c, snap, me) {
   const s = S().get(c).uploads;
   const L = require('./limits');
@@ -206,10 +207,10 @@ function beforeUpload(c, snap, me) {
     list.push(t); recent.set(key, list);
     if (s.files_per_member != null) {
       const used = keptBy(me.id);
-      if (used >= s.files_per_member) throw L.limit('files_per_member', c.id) === s.files_per_member ? L.planLimit('files_per_member', s.files_per_member, used, c.id) : err('upload_quota', 403, { limit: s.files_per_member, used });
+      if (used >= s.files_per_member) throw L.planLimit('files_per_member', s.files_per_member, used, c.id);
     }
   }
-  if (s.storage_mb != null && storageUsed(c.id) >= s.storage_mb * MB) throw L.limit('storage_mb', c.id) === s.storage_mb ? L.planLimit('storage_mb', s.storage_mb, Math.ceil(storageUsed(c.id) / MB), c.id) : err('storage_full', 403, { limit_mb: s.storage_mb });
+  if (s.storage_mb != null && storageUsed(c.id) >= s.storage_mb * MB) throw L.planLimit('storage_mb', s.storage_mb, Math.ceil(storageUsed(c.id) / MB), c.id);
   return s;
 }
 // after: the file's type, the storage it would take, image / video compression, when it expires -> the §11 response
@@ -234,13 +235,9 @@ async function acceptUpload(c, me, buf, name, s, { expiresInDays, sealed = false
     }
   }
   if (s.storage_mb != null && storageUsed(c.id) + buf.length > s.storage_mb * MB) throw err('storage_full', 403, { limit_mb: s.storage_mb });
-  // the longest a file is kept; members can pick a shorter time. Members on a listed Nookara plan or with a listed role keep theirs.
+  // the longest a file is kept (the homeserver's); members can pick a shorter time. Members on a Nookara plan the homeserver lists keep theirs.
   let days = s.expire_days;
   if (days != null && me.tier && s.never_expire_plans.includes(String(me.tier).toLowerCase())) days = null;
-  if (days != null && s.never_expire_roles.length) { // ... and so do members with a listed role
-    const snap = require('./communities').snapOf(c), mine = snap.roleIds(me.id);
-    if (snap.roles.some(r => s.never_expire_roles.includes(r.rid) && mine.has(r.id))) days = null;
-  }
   const pick = Number(expiresInDays);
   if (Number.isInteger(pick) && pick >= 1 && pick <= 3650 && (days == null || pick < days)) days = pick;
   const kept = { expiresAt: days == null ? null : now() + days * 86400000, communityId: c.id };

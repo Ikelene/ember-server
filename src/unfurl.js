@@ -114,7 +114,7 @@ async function fetchSafe(url, { maxBytes = 1024 * 1024, accept = 'text/html,appl
   throw new Error('too_many_redirects');
 }
 
-// Server settings > Message rules > Preview proxy URL: pages and pictures for previews are fetched through it. `{url}` in the proxy
+// The homeserver's link-preview proxy (config.js link_previews.proxy): pages and pictures for previews are fetched through it. `{url}` in the proxy
 // address is replaced by the (encoded) link; without it the link goes in its `url` query parameter. The proxy itself must be public.
 function proxied(proxy, url) {
   if (!proxy) return url;

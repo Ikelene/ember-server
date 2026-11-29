@@ -65,7 +65,7 @@ function register(app) {
     const c = req.query.sid ? C.memberCommunity(req.query.sid, req.user).c : C.communityCount() === 1 ? C.pickCommunity() : null;
     const rules = require('../settings').get(c).messages; // Server settings > Message rules > Link previews
     if (!rules.link_previews) return { embed: null };
-    return { embed: await unfurl.unfurl(String(req.query.url || ''), { proxy: rules.preview_proxy }) };
+    return { embed: await unfurl.unfurl(String(req.query.url || ''), { proxy: require('../config').get().link_previews.proxy }) }; // (the proxy is the homeserver's)
   });
 
   // ---- bot accounts: managed by people with Manage server (and instance admins) ----

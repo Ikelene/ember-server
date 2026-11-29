@@ -1,5 +1,5 @@
 'use strict';
-// Image compression for uploads (Server settings > Uploads > Image compression). Uses sharp when it is installed (it is an optional
+// Image compression for uploads (the homeserver's setting: config.js uploads.image). Uses sharp when it is installed (it is an optional
 // dependency: a server without it still takes uploads, just without resizing). Animated pictures and GIFs are kept as they are.
 let sharp; // undefined = not looked for yet, null = not installed
 function lib() {
