@@ -157,7 +157,8 @@ function storeSealed(buf, userId, { expiresAt = null, communityId = null } = {})
   db.run("INSERT INTO uploads (path, sha256, name, size, mime, type, user_id, created_at, expires_at, community_id, sealed) VALUES (?, ?, 'file.bin', ?, 'application/octet-stream', 'file', ?, ?, ?, ?, 1)", rel, hash, buf.length, userId ?? null, now(), expiresAt, communityId ?? null);
   return { url: `${normalizeOrigin(config.publicUrl())}/uploads/${rel}`, name: 'file.bin', size: buf.length, mime: 'application/octet-stream', type: 'file', sha256: hash, sealed: true, ...(expiresAt ? { expires_at: expiresAt } : {}) };
 }
-function storeUpload(buf, originalName, userId, { expiresAt = null, communityId = null } = {}) {
+// dims: the picture's size when the caller knows it (a video ffmpeg just wrote), else read from the bytes
+function storeUpload(buf, originalName, userId, { expiresAt = null, communityId = null, dims = null } = {}) {
   const sn = sniff(buf);
   const media = !!sn;
   let ext = sn ? sn.ext : safeExt(originalName);
@@ -169,7 +170,7 @@ function storeUpload(buf, originalName, userId, { expiresAt = null, communityId 
   const rel = `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${randHex(12)}.${ext}`;
   writeStored(rel, buf);
   const hash = sha256(buf);
-  const dim = media ? dimensions(buf, ext) : {};
+  const dim = dims?.width ? dims : media ? dimensions(buf, ext) : {};
   const name = cleanName(originalName);
   const mime = MIME[ext] || 'application/octet-stream';
   db.run('INSERT INTO uploads (path, sha256, name, size, mime, type, width, height, user_id, created_at, expires_at, community_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', rel, hash, name, buf.length, mime, type, dim.width || null, dim.height || null, userId ?? null, now(), expiresAt, communityId ?? null);
@@ -211,14 +212,26 @@ function beforeUpload(c, snap, me) {
   if (s.storage_mb != null && storageUsed(c.id) >= s.storage_mb * MB) throw L.limit('storage_mb', c.id) === s.storage_mb ? L.planLimit('storage_mb', s.storage_mb, Math.ceil(storageUsed(c.id) / MB), c.id) : err('storage_full', 403, { limit_mb: s.storage_mb });
   return s;
 }
-// after: the file's type, the storage it would take, image compression, when it expires -> the §11 response
-async function acceptUpload(c, me, buf, name, s, { expiresInDays, sealed = false } = {}) {
+// after: the file's type, the storage it would take, image / video compression, when it expires -> the §11 response
+// signal: aborts when the client gave up waiting (a video being compressed stops)
+async function acceptUpload(c, me, buf, name, s, { expiresInDays, sealed = false, signal } = {}) {
   const kind = kindOf(buf, name);
   if (!sealed && !s.types.includes('any') && !s.types.includes(kind)) throw err('file_type_not_allowed', 415, { allowed: s.types });
   const sn = sealed ? null : sniff(buf);
   if (s.compress && sn && sn.type === 'image' && !animatedImage(buf, sn.ext)) {
     const out = await require('./images').compress(buf, sn.ext, s, dimensions(buf, sn.ext));
     buf = out.buffer;
+  }
+  let dims = null;
+  if (s.video_compress && sn && sn.type === 'video') {
+    // (checked before the minutes of work, with the size as sent: the result is never bigger)
+    if (s.storage_mb != null && storageUsed(c.id) + buf.length > s.storage_mb * MB) throw err('storage_full', 403, { limit_mb: s.storage_mb });
+    const out = await require('./video').compress(buf, s, { signal });
+    if (out.compressed) { // an mp4 now: the name says so too
+      buf = out.buffer; dims = out.width ? { width: out.width, height: out.height } : null;
+      const base = String(name || 'video').replace(/\.[A-Za-z0-9]{1,8}$/, '');
+      name = `${base || 'video'}.mp4`;
+    }
   }
   if (s.storage_mb != null && storageUsed(c.id) + buf.length > s.storage_mb * MB) throw err('storage_full', 403, { limit_mb: s.storage_mb });
   // the longest a file is kept; members can pick a shorter time. Members on a listed Nookara plan or with a listed role keep theirs.
@@ -231,7 +244,30 @@ async function acceptUpload(c, me, buf, name, s, { expiresInDays, sealed = false
   const pick = Number(expiresInDays);
   if (Number.isInteger(pick) && pick >= 1 && pick <= 3650 && (days == null || pick < days)) days = pick;
   const kept = { expiresAt: days == null ? null : now() + days * 86400000, communityId: c.id };
-  return sealed ? storeSealed(buf, me.id, kept) : storeUpload(buf, name, me.id, kept);
+  return sealed ? storeSealed(buf, me.id, kept) : storeUpload(buf, name, me.id, { ...kept, dims });
+}
+
+// Compressing a video can take minutes, and a proxy in front (Cloudflare: 100 s) drops a request that stays silent that long.
+// So once the answer is late, the headers go out (200) and a space follows every so often until the answer is there: JSON may
+// start with spaces. A failure after that can only end the connection (the client sees a failed upload), which is why what can
+// fail is checked before the slow part. work(signal): signal aborts when the client went away. -> what the route returns
+async function answerPatiently(res, work) {
+  const every = Number(process.env.EMBER_UPLOAD_KEEPALIVE_MS) || 20000;
+  const ac = new AbortController();
+  let late = false;
+  const timer = setInterval(() => {
+    if (res.destroyed) return;
+    if (!late) { late = true; res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); }
+    res.write(' ');
+  }, every);
+  const gone = () => { if (!res.writableEnded) ac.abort(); };
+  res.on('close', gone);
+  try {
+    const out = await work(ac.signal);
+    if (!late) return out;
+    res.end(JSON.stringify(out));
+    return undefined;
+  } finally { clearInterval(timer); res.off('close', gone); }
 }
 
 // expired uploads: the file and its row go; messages that sent it keep a note that it expired
@@ -356,4 +392,4 @@ function serve(req, res) {
   return true;
 }
 
-module.exports = { kindOf, beforeUpload, acceptUpload, sweepExpired, startExpiry, stopExpiry, storageUsed, sniff, stripJpegExif, dimensions, storeUpload, saveImage, saveEmoji, saveSticker, removeFiles, readMultipart, readForm, serve, writeStored, root, safeExt };
+module.exports = { kindOf, beforeUpload, acceptUpload, answerPatiently, sweepExpired, startExpiry, stopExpiry, storageUsed, sniff, stripJpegExif, dimensions, storeUpload, saveImage, saveEmoji, saveSticker, removeFiles, readMultipart, readForm, serve, writeStored, root, safeExt };

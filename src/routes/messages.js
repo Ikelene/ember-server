@@ -62,14 +62,18 @@ function register(app) {
       ? L.planLimit('max_upload_mb', maxMb, null, c.id)
       : err('file_too_large', 413, { max_mb: maxMb });
   }
-  app.post(v1('/media/upload'), async req => {
+  // (a video being compressed can take a while: uploads.answerPatiently keeps the request alive through a proxy)
+  const accept = (res, c, user, buffer, name, rules, opts) => (rules.video_compress && !opts.sealed
+    ? uploads.answerPatiently(res, signal => uploads.acceptUpload(c, user, buffer, name, rules, { ...opts, signal }))
+    : uploads.acceptUpload(c, user, buffer, name, rules, opts));
+  app.post(v1('/media/upload'), async (req, res) => {
     const { maxMb, c, rules, sealed } = uploadContext(req);
     let data;
     try { data = await uploads.readMultipart(req, { maxBytes: maxMb * 1024 * 1024 }); }
     catch (e) { if (e.code === 'file_too_large') throw uploadError(maxMb, c); throw e; }
     const { buffer, filename, fields } = data;
     if (!buffer || !buffer.length) throw err('no_file');
-    return uploads.acceptUpload(c, req.user, buffer, filename, rules, { expiresInDays: fields?.expires_in_days ?? req.query.expires_in_days, sealed });
+    return accept(res, c, req.user, buffer, filename, rules, { expiresInDays: fields?.expires_in_days ?? req.query.expires_in_days, sealed });
   });
   // a file too big for one request, in pieces (PROTOCOL §11.1): start (counted like an upload, size checked), pieces, complete
   const CU = require('../chunked-uploads');
@@ -78,15 +82,15 @@ function register(app) {
     return CU.begin(req.user, { maxMb, sealed, tooBig: () => uploadError(maxMb, c) }, req.query, req.body);
   });
   app.put(v1('/media/upload/chunked/:id'), { raw: true }, req => CU.piece(req.params.id, req.user, req));
-  app.post(v1('/media/upload/chunked/:id/complete'), async req => {
+  app.post(v1('/media/upload/chunked/:id/complete'), async (req, res) => {
     const { u, buffer } = CU.finish(req.params.id, req.user);
     const { maxMb, c, rules, sealed } = uploadContext(req, { sid: u.sid, cid: u.cid, sealed: u.sealed ? '1' : '' }, false);
     if (buffer.length > maxMb * 1024 * 1024) throw uploadError(maxMb, c);
-    return uploads.acceptUpload(c, req.user, buffer, u.filename, rules, { expiresInDays: u.expiresInDays, sealed });
+    return accept(res, c, req.user, buffer, u.filename, rules, { expiresInDays: u.expiresInDays, sealed });
   });
   app.delete(v1('/media/upload/chunked/:id'), req => { CU.cancel(req.params.id, req.user); });
   // Import on the instance: browser CORS must not decide whether saved media can be sent.
-  app.post(v1('/media/import'), async req => {
+  app.post(v1('/media/import'), async (req, res) => {
     const { maxMb, c, rules, sealed } = uploadContext(req);
     if (sealed) throw err('e2ee_required', 400); // (the homeserver would be fetching, and seeing, the file)
     let url;
@@ -97,7 +101,7 @@ function register(app) {
     catch { throw err('media_import_failed', 422); }
     if (result.cut) throw uploadError(maxMb, c);
     if (result.status !== 200 || !result.body.length) throw err('media_import_failed', 422);
-    return uploads.acceptUpload(c, req.user, result.body, req.body?.name || 'attachment', rules, { expiresInDays: req.body?.expires_in_days });
+    return accept(res, c, req.user, result.body, req.body?.name || 'attachment', rules, { expiresInDays: req.body?.expires_in_days });
   });
 
   // ---- export / import (PROTOCOL §9) ----

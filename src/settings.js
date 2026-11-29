@@ -24,6 +24,8 @@ const DEFAULTS = {
   uploads: {
     per_minute: 30, files_per_member: null, types: ['any'], expire_days: null, never_expire_plans: [], never_expire_roles: [], storage_mb: null,
     compress: false, max_width: 1920, max_height: 1920, max_pixels: 50000000, jpeg_quality: 85,
+    // videos (video.js): quality low / medium / high; max resolution = the shorter side ("720p"), null = as sent
+    video_compress: false, video_quality: 'medium', video_max_resolution: 1080,
   },
   // Danger zone > Advanced (owner only): bots' alias messages show with no alias mark, under a matching member's name colour and
   // profile (messages.js aliasFor). Never exported or imported: it has to be turned on by hand on each server.
@@ -75,6 +77,7 @@ function view(c, me) {
     spam_defaults: SPAM_DEFAULTS, plan: managed.active() ? planCaps(c) : null, // (old clients; `limits` is what applies now, PROTOCOL §19)
     ...(c?.id ? { limits: require('./limits').view(c) } : {}),
     image_compression_available: require('./images').available(),
+    video_compression_available: require('./video').available(),
     instance_admin: !!me && require('./auth').isAdmin(me), audit_categories: AUDIT_CATEGORIES, file_types: FILE_TYPES,
   };
 }
@@ -189,6 +192,9 @@ const SECTION_RULES = {
     max_height: v => int(v, 16, 16384, 'invalid_image_size'),
     max_pixels: v => int(v, 10000, 1e9, 'invalid_image_size'),
     jpeg_quality: v => int(v, 1, 100, 'invalid_jpeg_quality'),
+    video_compress: v => bool(v, 'invalid_video_compress'),
+    video_quality: v => { if (typeof v !== 'string' || !Object.hasOwn(require('./video').QUALITIES, v)) throw bad('invalid_video_quality'); return v; },
+    video_max_resolution: v => { if (v !== null && !require('./video').RESOLUTIONS.includes(v)) throw bad('invalid_video_resolution'); return v; },
   },
   advanced: {
     unmarked_aliases: v => bool(v, 'invalid_unmarked_aliases'),

@@ -112,6 +112,8 @@ Everything was renamed: Bonfire is Ember and Velora is Nookara. An existing inst
 | `EMBER_TRUST_PROXY` | `1` = take the client IP from `X-Forwarded-For`. **Set this behind a reverse proxy** (see below): otherwise every per-address limit (sign-in, registration, server-to-server key lookups) sees only the proxy, and one client can use them up for everyone. The server warns once in its log when requests arrive with `X-Forwarded-For` while it is off. Only set it when a proxy you control always sets the header, or clients can pick their own address |
 | `EMBER_DISCORD_TOKEN`, `EMBER_FLUXER_TOKEN` | bridge bot tokens, used when none is saved in the instance settings (`PATCH /api/v1/bridge/settings`) |
 | `EMBER_MANAGED`, `EMBER_PLAN`, `EMBER_LIMITS` | Nookara-hosted ("managed") instances: plan limits (member cap, upload size, emojis, sounds, bots, bridges, own voice keys) and locked settings. See "Nookara-hosted" below, PROTOCOL §19 |
+| `EMBER_FFMPEG` | path of `ffmpeg`, for Server settings > Uploads > Compress videos (default: `ffmpeg` on the PATH; `ffprobe` is looked for next to it). Without ffmpeg videos are stored as sent. The Docker image doesn't include it |
+| `EMBER_VIDEO_JOBS`, `EMBER_VIDEO_TIMEOUT_S` | videos compressed at the same time (default 1) and the longest one may take, waiting included (default 600 seconds); past that the video is stored as sent |
 | `EMBER_READ_ONLY` | `1` = refuse every write (reading, signing in and the export still work) |
 | `EMBER_UPDATE_CHECK` | `0` = never ask Nookara whether a newer release is out (Server info then says checks are off) |
 | `EMBER_LATEST_URL` | where the update check reads the latest release (default `https://nookara.cc/bonfire/server-latest.json`) |

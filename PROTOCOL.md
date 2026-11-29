@@ -1051,7 +1051,7 @@ Backward compatible: older clients ignore the new fields. A client may add `clie
 
 ### 6.4 Server settings, reports, timeouts, audit log, dashboard (bonfire-server only)
 
-`GET / PATCH /api/v1/servers/:sid/settings` (Manage server). The PATCH body has any of `join_policy`, `join_password` (4-200 chars, `""` clears) and the sections below; unknown keys are ignored and nothing is saved unless every value is valid. The answer is `{ settings }`: the saved values plus `join_policy`, `has_password`, `plan` (a Nookara-hosted server's caps, else `null`), `spam_defaults`, `image_compression_available`, `instance_admin`, `audit_categories`, `file_types`.
+`GET / PATCH /api/v1/servers/:sid/settings` (Manage server). The PATCH body has any of `join_policy`, `join_password` (4-200 chars, `""` clears) and the sections below; unknown keys are ignored and nothing is saved unless every value is valid. The answer is `{ settings }`: the saved values plus `join_policy`, `has_password`, `plan` (a Nookara-hosted server's caps, else `null`), `spam_defaults`, `image_compression_available`, `video_compression_available` (ffmpeg is installed, §11.2), `instance_admin`, `audit_categories`, `file_types`.
 
 | section | keys (default) |
 |---|---|
@@ -1060,7 +1060,7 @@ Backward compatible: older clients ignore the new fields. A client may add `clie
 | `automod` | `words_enabled` (false), `words` ([]), `word_file` ("" - a file under the data folder, one word per line, `#` comments - **instance admins only**), `whole_word` (true), `match_case` (false), `timeout_seconds` (60, 0 = only block), `exempt_roles` ([]), `spam_enabled` (false), `spam_per_minute` / `spam_burst` / `spam_pause_seconds` (null = 30 a minute, 8 within 10 s, no pause) |
 | `audit` | `enabled` (true), `retention_days` (90), `retention` ({ category: days } overrides) |
 | `advanced` | `unmarked_aliases` (false - **the server owner only**, `403 owner_only` for anyone else; never exported or imported): see "Unmarked aliases" in §14 |
-| `uploads` | `per_minute` (30), `files_per_member` (null), `types` (["any"] or some of images / videos / audio / pdf / text / archives), `expire_days` (null = kept), `never_expire_plans` ([] Nookara plans, from the instance token's `tier` claim), `never_expire_roles` ([] rids: members with one keep their files), `storage_mb` (null), `compress` (false), `max_width` / `max_height` (1920), `max_pixels` (50000000), `jpeg_quality` (85) |
+| `uploads` | `per_minute` (30), `files_per_member` (null), `types` (["any"] or some of images / videos / audio / pdf / text / archives), `expire_days` (null = kept), `never_expire_plans` ([] Nookara plans, from the instance token's `tier` claim), `never_expire_roles` ([] rids: members with one keep their files), `storage_mb` (null), `compress` (false), `max_width` / `max_height` (1920), `max_pixels` (50000000), `jpeg_quality` (85), `video_compress` (false), `video_quality` ("medium"; low / medium / high), `video_max_resolution` (1080; 360 / 480 / 720 / 1080 / 1440 / 2160 or null = as sent; the video's shorter side). Errors: `invalid_video_compress`, `invalid_video_quality`, `invalid_video_resolution` (§11.2) |
 
 `join_policy`: `open`, `request` (a moderator lets them in), `password` (`POST /servers/:sid/join { password }` -> `password_required` / `wrong_password`), `allowlist` (`not_on_allowlist`), `invite` (`invite_only`). An invite link, and an instance admin, always gets in. A full server answers `server_full { cap }`.
 
@@ -1349,7 +1349,7 @@ Response:
 
 - Message attachments are `{ url, type, name, size, width?, height?, sha256 }`, with at most 10.
 - The instance accepts only URLs that are its own `/uploads/…` or Klipy GIF URLs.
-- `sha256` is the hash of the **stored** bytes, which is what the client hashes when it signs.
+- `sha256` is the hash of the **stored** bytes, which is what the client hashes when it signs. With image or video compression on (§6.4, §11.2) the stored file is not the one that was sent: `name`, `size`, `mime`, `sha256`, `width` and `height` all describe what is stored, and a client must use them as answered.
 - The instance doesn't re-encode images in v1 because it has no native dependency. It strips JPEG EXIF via a byte-level APP1 drop and checks the type against the file's magic bytes.
 - Roles accept `upload_max_mb: <integer 1-500> | null` on `POST /api/v1/servers/:sid/roles` and `PATCH /api/v1/servers/:sid/roles/:rid`. Omission on create means null; omission on PATCH leaves it unchanged. Role objects (including gateway updates and exports) return this field; older exports without it import as null. Invalid values return `400 invalid_upload_max_mb`.
 - An upload belongs to the server it was sent to (`sid`), and that server's `storage_mb` limit counts it (§19). Files stored before this was recorded belong to no server and count toward none.
@@ -1364,6 +1364,16 @@ A proxy in front of a homeserver may cap one request (Cloudflare: 100 MB), so a 
 - `PUT /api/v1/media/upload/chunked/:id?offset=<bytes received so far>`, the piece as the raw body (at most `chunk_size` bytes) -> `{ received }`. A piece sent again at an offset already received is ignored; one past it is `409 wrong_offset { received }`; one that is too big or runs past `size` is `413` and can be sent again.
 - `POST /api/v1/media/upload/chunked/:id/complete` -> the same answer as `POST /api/v1/media/upload` (`409 upload_incomplete { received, size }` before every byte is in).
 - `DELETE /api/v1/media/upload/chunked/:id` drops it. Only the account that started one can use it (`404 upload_not_found` otherwise); one left alone for an hour, or across a restart, is gone.
+
+### 11.2 Video compression
+
+With `uploads.video_compress` on (§6.4; off by default) and ffmpeg installed on the homeserver (`EMBER_FFMPEG`, else `ffmpeg` on the PATH; the settings answer says so in `video_compression_available`), a video (by its bytes: mp4, mov, webm / mkv) sent with `POST /api/v1/media/upload`, in pieces (§11.1) or with `/media/import` is re-encoded **before the upload is answered**: H.264 (`-preset veryfast`, CRF 32 / 28 / 23 for `video_quality` low / medium / high) + AAC stereo (96k / 128k / 128k) in an mp4 that plays while it loads (`+faststart`), the first video and audio track only, metadata (location, device) dropped. `video_max_resolution` scales a bigger video down so its shorter side is that many pixels (never up, shape kept, even sides). The answer then describes the stored mp4: `name` ends in `.mp4`, `mime` is `video/mp4`, `size` and `sha256` are the new file's, and `width` / `height` are there when ffprobe is installed. Nothing is ever replaced after the answer, so a signed message's attachment hash (§8) always matches the file.
+
+- The video is stored exactly as it was sent when ffmpeg is missing, can't read it or fails, when the result is not at least 5% smaller, when the work (waiting for its turn included) takes more than 10 minutes (`EMBER_VIDEO_TIMEOUT_S`), or when more than 4 videos are already waiting. The upload never fails because of compression.
+- One video is compressed at a time (`EMBER_VIDEO_JOBS`), in a low-priority child process, from and to files under `DATA_DIR/tmp-video`. A client that gives up (closes the connection) stops its video's work.
+- `storage_mb` is checked with the size as sent before the work starts (`403 storage_full`); the smaller stored size is what counts afterwards.
+- Sealed files (§4d.3) are never touched.
+- **Slow answers.** Compressing can take minutes and a proxy in front may drop a request that stays silent (Cloudflare: 100 s). When the answer to one of these three requests is 20 s late, the homeserver sends `200` and the headers, then a space every 20 s, then the usual JSON: a client parses the body as JSON as always (leading whitespace is allowed) and must not time the request out while bytes arrive. A failure after the headers went out can only close the connection; a client treats that like any failed upload. This only happens on servers with `video_compress` on.
 
 ---
 
