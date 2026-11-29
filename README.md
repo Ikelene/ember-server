@@ -68,7 +68,7 @@ Settings live in **`DATA_DIR/config.json`** (created on first boot). You can edi
 |---|---|---|
 | `name`, `description`, `icon_url` | | the homeserver's own, shown in discovery and on the landing page. A server has its own name / description / icon (`PATCH /servers/:sid`); nothing is mirrored. Name ≤ 60 chars, description ≤ 300 |
 | `public_url` | `http://localhost:<PORT>` | the origin clients reach you at. **Set this in production** (https). It is the JWT audience and the base of upload URLs |
-| `accounts_mode` | `local` | `local` (accounts on this instance) or `nookara` (Nookara sign-in). Changing it needs a restart; accounts of the other kind can no longer log in |
+| `accounts_mode` | `local` | `local` (accounts on this instance, the default and the recommended setup) or `nookara` (Nookara sign-in only, being phased out: it won't be supported in a later version). Changing it needs a restart; accounts of the other kind can no longer log in |
 | `nookara_url` | `https://nookara.cc` | issuer for Nookara mode |
 | `registration` | `open` | local mode: `open` / `closed` (always open while unclaimed) |
 | `accounts` | from `accounts_mode` | The homeserver's account settings: `hosts_accounts`, `registration` (`open` / `closed` / `invite` / `approval`), `remote_accounts`, `link_verified_emails`, `login_methods` (password, OpenID Connect, OAuth 2.0, the Nookara preset). `accounts_mode` and `registration` above are derived from it and still written. See "Accounts and login" below |

@@ -77,6 +77,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./video').start(); // (videos being compressed: clears what a restart cut off)
   log(`ember-server ${pkg.version} listening on ${host}:${actual}`);
   log(`  public url: ${config.get().public_url}   accounts: ${config.mode()}${config.mode() === 'nookara' ? ` (${config.get().nookara_url})` : ''}   data: ${config.dir()}`);
+  if (config.mode() === 'nookara' && !require('./managed').active()) log('  note: Nookara-only accounts mode is being phased out and will not be supported in a later version; set accounts_mode to "local" to host accounts here');
 
   let closed = false;
   async function close() {
