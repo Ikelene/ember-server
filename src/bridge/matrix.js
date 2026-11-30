@@ -25,6 +25,7 @@ const { err, now, clean, normalizeOrigin, log } = require('../util');
 
 const M = () => require('../messages');
 const B = () => require('./bridge');
+const MB = () => require('./members');
 const P = 'matrix';
 const UA = 'Ember-Bridge/1.0 (+https://github.com/Ikelene/ember-server)';
 const ZW = String.fromCharCode(0x200b);
@@ -452,7 +453,7 @@ function typingOut(link, on = true) {
 
 // ---------------------------------------------------------------- the sync loop
 const filterOf = limit => JSON.stringify({
-  presence: { types: [] }, account_data: { types: [] },
+  presence: { types: ['m.presence'] }, account_data: { types: [] }, // (presence: bridged members, members.js)
   room: {
     account_data: { types: [] }, ephemeral: { types: ['m.typing'] },
     state: { types: ['m.room.member'], lazy_load_members: true },
@@ -495,8 +496,10 @@ async function onSync(r, first, bot = null) {
     await api('POST', `${V3}/rooms/${enc(roomId)}/join`, {}, { bot }).then(() => { bot.roomList = null; log(`[bridge] matrix joined ${roomId}`); }, e => log(`[bridge] matrix could not join ${roomId}: ${e.message}`));
   }
   for (const roomId of Object.keys(r?.rooms?.leave || {})) { bot.roomInfo.delete(roomId); bot.roomList = null; }
+  for (const ev of r?.presence?.events || []) if (ev?.type === 'm.presence') MB().matrixPresence(bot, ev);
   for (const [roomId, room] of Object.entries(r?.rooms?.join || {})) {
-    for (const ev of room?.state?.events || []) if (ev?.type === 'm.room.member') noteMember(bot, roomId, ev);
+    for (const ev of room?.state?.events || []) if (ev?.type === 'm.room.member') { noteMember(bot, roomId, ev); if (!first) MB().matrixMember(bot, roomId, ev); }
+    if (!first) for (const ev of room?.timeline?.events || []) if (ev?.type === 'm.room.member') MB().matrixMember(bot, roomId, ev);
     if (!first) for (const ev of room?.ephemeral?.events || []) if (ev?.type === 'm.typing') typingIn(roomId, ev.content?.user_ids, bot).catch(e => console.error('[bridge] matrix typing', e.message));
     for (const ev of room?.timeline?.events || []) {
       if (first && !['m.room.member'].includes(ev?.type)) continue;
@@ -527,5 +530,5 @@ const _test = { allowLocal(on) { allowLocal = !!on; }, setResolver(fn) { resolve
 
 module.exports = {
   P, configured, botId, homeserver, settingsView, saveSettings, serverView, saveServer, botFor, hasOwn, rooms, roomOf, outbound, editOut, deleteOut, init, shutdown,
-  cleanHomeserver, cleanToken, discover, whoami, api, media, MXC, typingIn, typingOut, textIn, textOut, splitReply, onRoomEvent, onSync, safeLookup, _test,
+  hostAvatar, cleanHomeserver, cleanToken, discover, whoami, api, media, MXC, typingIn, typingOut, textIn, textOut, splitReply, onRoomEvent, onSync, safeLookup, _test,
 };

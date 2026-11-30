@@ -52,6 +52,10 @@ function register(real) {
   app.put(v1('/bridge/servers/:sid'), req => { allowed(s(req.body?.platform), req.params.sid); return bridge.link(req.user, req.params.sid, s(req.body?.platform), s(req.body?.guild_id), req.body?.automap !== false); });
   app.patch(v1('/bridge/servers/:sid'), req => { if (req.body?.enabled) allowed(s(req.body?.platform), req.params.sid); return bridge.setEnabled(req.user, req.params.sid, s(req.body?.platform), !!req.body?.enabled); });
   app.delete(v1('/bridge/servers/:sid'), req => bridge.unlink(req.user, req.params.sid, s(req.body?.platform || req.query.platform)));
+  // ---- bridged members (members.js, PROTOCOL §16.8): who is in the server over there; a server's members see them
+  app.patch(v1('/bridge/servers/:sid/members'), req => bridge.setMembers(req.user, req.params.sid, s(req.body?.platform), req.body || {}));
+  app.get(v1('/servers/:sid/bridged-members'), req => require('./members').list(req.params.sid, req.user));
+  real.get(v1('/bridge/avatars/:key'), { auth: false }, (req, res) => require('./members').avatar(req.params.key, res));
   app.put(v1('/bridge/servers/:sid/channels/:cid'), req => { if (req.body?.ext_channel_id) allowed(s(req.body?.platform), req.params.sid); return bridge.setChannel(req.user, req.params.sid, req.params.cid, s(req.body?.platform), req.body?.ext_channel_id ? s(req.body.ext_channel_id) : null); });
 
   // ---- a server's own Matrix bot (Manage server); without one it uses the homeserver's ----

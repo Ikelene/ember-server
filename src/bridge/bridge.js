@@ -21,6 +21,7 @@ const VB = () => require('./voice-bridge');
 const W = () => require('../webhooks');
 const CL = () => require('./claims'); // proof of control before a guild is linked
 const MX = () => require('./matrix'); // the Matrix bridge (matrix.js): same tables and routes, its own plumbing
+const MB = () => require('./members'); // who is in the bridged server (members.js)
 const MATRIX = 'matrix';
 const ZW = '\u200b';
 const RETENTION = 60 * 24 * 3600 * 1000; // id map rows live 60 days
@@ -81,7 +82,7 @@ function settingsView() {
     const c = list.find(x => x.state !== 'ready') || list[0]; // (the shard that is worst off speaks for all)
     out[p] = {
       configured: configured(p), token: mask(PL.tokenOf(p)), source: PL.tokenSource(p),
-      state: c ? c.state : 'off', error: c?.error || null, ...(list.length > 1 ? { shards: list.length } : {}),
+      state: c ? c.state : 'off', error: c?.error || null, ...(list.length > 1 ? { shards: list.length } : {}), members: MB().state(p),
       bot: clients.get(p)?.user ? { id: String(clients.get(p).user.id), username: clients.get(p).user.username } : selfUser.get(p)?.user ? { id: String(selfUser.get(p).user.id), username: selfUser.get(p).user.username } : null,
     };
   }
@@ -92,6 +93,7 @@ function settingsView() {
 async function saveSettings(patch = {}) {
   for (const p of PL.IDS) {
     const v = patch?.[p];
+    if (v && typeof v === 'object' && 'members' in v && !!v.members !== MB().enabledFor(p)) { MB().setEnabled(p, !!v.members); if (PL.tokenOf(p) && !('token' in v && v.token)) startClient(p); } // (identify again with / without the member intents)
     if (!v || typeof v !== 'object' || !('token' in v)) continue;
     if (v.token === null) { store.setSetting(`${p}.token`, null); stopClient(p); if (PL.tokenOf(p)) startClient(p); continue; }
     if (typeof v.token !== 'string') throw err('invalid_token', 400, { platform: p });
@@ -346,6 +348,8 @@ function onTyping(ch, on = true) {
 
 function onEvent(p, t, d) {
   if (!PL.IDS.includes(p) || !d) return;
+  if (/^(GUILD_|PRESENCE_)/.test(t)) MB().onDispatch(p, t, d); // bridged members (members.js)
+  if (/^GUILD_(MEMBER|MEMBERS_)|^PRESENCE_/.test(t)) return;
   if (/^(GUILD_|VOICE_)/.test(t)) { if (p === 'discord') VB().onDispatch(t, d); return; } // voice links (voice-bridge.js)
   if (t === 'TYPING_START') { typingIn(p, d).catch(e => console.error('[bridge] typing', e.message)); return; }
   const key = `in:${p}:${d.channel_id}`;
@@ -549,7 +553,8 @@ async function status(me, sid) {
       } catch (e) { problem = e.status === 404 || e.status === 403 ? 'bot_not_in_server' : 'unreachable'; }
     }
     return {
-      platform: b.platform, platform_name: platformName(b.platform), guild_id: b.guild_id, guild_name: b.guild_name, enabled: !!b.enabled, problem,
+      platform: b.platform, platform_name: platformName(b.platform), guild_id: b.guild_id, guild_name: b.guild_name, enabled: !!b.enabled, problem, ...MB().switches(b),
+      members: b.platform === MATRIX ? 'on' : MB().state(b.platform),
       links: links.map(l => ({ cid: l.cid, ext_channel_id: l.ext_channel_id, ext_name: l.ext_name, hook: !!l.hook_id, kind: l.type === 'voice' ? 'voice' : 'text' })),
       ext_channels: ext,
     };
@@ -597,6 +602,7 @@ async function link(me, sid, p, gid, automap = true) {
   }
   C.channelsChanged(c);
   VB().linksChanged();
+  MB().linked(p, String(gid), c.id);
   return status(me, sid);
 }
 function bridgeRow(c, p) {
@@ -612,6 +618,7 @@ async function setEnabled(me, sid, p, on) {
   db.run('UPDATE bridge_guilds SET enabled = ? WHERE id = ?', on ? 1 : 0, b.id);
   C.channelsChanged(c);
   VB().linksChanged();
+  if (on) MB().linked(b.platform, b.guild_id, c.id); else MB().unlinked(b.platform, b.guild_id, c.id);
   return status(me, sid);
 }
 async function unlink(me, sid, p) {
@@ -627,6 +634,7 @@ async function removeBridge(b) {
     if (l.hook_id && configured(b.platform)) await PL.rest(b.platform, 'DELETE', `/webhooks/${l.hook_id}/${l.hook_token}`, null, { auth: false }).catch(() => {});
   }
   db.run('DELETE FROM bridge_guilds WHERE id = ?', b.id);
+  MB().unlinked(b.platform, b.guild_id, b.community_id);
   const c = db.get('SELECT * FROM communities WHERE id = ?', b.community_id);
   if (c) C.channelsChanged(c);
   VB().linksChanged();
@@ -667,6 +675,15 @@ async function setChannel(me, sid, cid, p, extId) {
   }
   C.channelsChanged(c);
   VB().linksChanged();
+  if (b.platform === MATRIX) MB().unlinked(MATRIX, b.guild_id, c.id); // (its rooms changed: read them again)
+  return status(me, sid);
+}
+// show this bridge's members here / their status (PROTOCOL §16.8)
+async function setMembers(me, sid, p, body = {}) {
+  const { c } = manageable(me, sid);
+  const b = bridgeRow(c, p);
+  if (!b) throw err('not_bridged');
+  MB().setSwitches(b, body);
   return status(me, sid);
 }
 
@@ -699,6 +716,6 @@ function shutdown() {
 const idle = () => Promise.all([...queues.values()]); // tests: wait for queued relays
 
 module.exports = {
-  init, shutdown, onEvent, onPost, onEdit, onDelete, channelTag, settingsView, saveSettings, platforms, guilds, status, link, setEnabled, unlink, setChannel,
+  init, shutdown, onEvent, onPost, onEdit, onDelete, channelTag, settingsView, saveSettings, platforms, guilds, status, link, setEnabled, unlink, setChannel, setMembers,
   hookName, textIn, textOut, idle, clients, clientFor, removeBridge, manageable, RETENTION, foreignEmojiInfo, hostAvatar, enqueue, linkByExt, onTyping, typingStart, typingStop,
 };

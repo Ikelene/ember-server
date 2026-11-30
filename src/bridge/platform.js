@@ -141,7 +141,9 @@ class GatewayClient {
       if (this.sessionId && this.seq != null) this.send(ws, { op: 6, d: { token: this.token, session_id: this.sessionId, seq: this.seq } });
       else {
         const x = platform(this.p);
-        this.send(ws, { op: 2, d: { token: this.token, ...(x.intents != null ? { intents: x.intents } : {}), ...(this.shard ? { shard: this.shard } : {}), properties: { os: process.platform, browser: 'ember-server', device: 'ember-server' } } });
+        // (bridged members, members.js: the privileged member + presence intents, while the owner wants them and the gateway takes them)
+        this.extra = require('./members').extraIntents(this.p);
+        this.send(ws, { op: 2, d: { token: this.token, ...(x.intents != null ? { intents: x.intents | this.extra } : {}), ...(this.shard ? { shard: this.shard } : {}), properties: { os: process.platform, browser: 'ember-server', device: 'ember-server' } } });
       }
     } else if (m.op === 11) this.acked = true;
     else if (m.op === 1) this.send(ws, { op: 1, d: this.seq });
@@ -157,7 +159,7 @@ class GatewayClient {
         this.state = 'ready'; this.error = null; this.attempts = 0;
         log(`[bridge] ${this.p} gateway ready as ${this.user?.username || '?'}`);
       } else if (m.t === 'RESUMED') { this.state = 'ready'; this.error = null; this.attempts = 0; }
-      else if (/^(MESSAGE_(CREATE|UPDATE|DELETE|DELETE_BULK)|TYPING_START|GUILD_(CREATE|DELETE)|VOICE_(STATE|SERVER)_UPDATE)$/.test(m.t || '')) {
+      else if (/^(MESSAGE_(CREATE|UPDATE|DELETE|DELETE_BULK)|TYPING_START|GUILD_(CREATE|DELETE|MEMBERS_CHUNK|MEMBER_(ADD|UPDATE|REMOVE))|PRESENCE_UPDATE|VOICE_(STATE|SERVER)_UPDATE)$/.test(m.t || '')) {
         try { const r = this.onDispatch(this.p, m.t, m.d); if (r?.catch) r.catch(e => console.error(`[bridge] ${this.p} ${m.t}`, e.message)); } catch (e) { console.error(`[bridge] ${this.p} ${m.t}`, e.message); }
       }
     }
@@ -166,6 +168,8 @@ class GatewayClient {
     clearTimeout(this.firstBeat); clearInterval(this.beat);
     if (this.ws === ws) this.ws = null;
     if (this.stopped) { this.state = 'stopped'; return; }
+    // the member intents aren't switched on in the developer portal: carry on without them (the settings page says so)
+    if (code === 4014 && this.extra) { require('./members').onRefused(this.p); this.sessionId = null; this.seq = null; this.resumeUrl = null; log(`[bridge] ${this.p} refused the member intents: bridged members are off until they are enabled`); this.retry('intents_refused'); return; }
     if (FATAL[code]) { this.state = 'error'; this.error = FATAL[code]; log(`[bridge] ${this.p} gateway closed for good: ${FATAL[code]}`); return; }
     if (code === 4007 || code === 4009) { this.sessionId = null; this.seq = null; this.resumeUrl = null; }
     this.retry(`closed_${code}`);

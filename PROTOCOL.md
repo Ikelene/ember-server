@@ -1779,6 +1779,60 @@ The Discord / Fluxer import (§12.6) is done by Nookara with its own bot. Matrix
 - **Members and messages** stay on Matrix. The import is a `bonfire-export-v1` zip (`source_kind: "matrix-import"`) fed to the normal importer (§9).
 - **`bridge: true`** (only when the plan allows bridges): the bot is saved as the bridge's bot (§16.5), the community is linked, and each imported text room is linked to its channel. Encrypted rooms are left out, and so are rooms the bot is not in and may not walk into (it joins `public` and `restricted` ones itself).
 
+
+### 16.8 Bridged members
+
+A server's members can see who is in the server over there: each linked Discord / Fluxer guild, and the server's linked Matrix rooms (`src/bridge/members.js`). Each person comes with their status and activity where the platform says. This is kept **in memory only**: it is never written to the database, never sent over s2s, and rebuilt after a restart.
+
+**Gathering**
+- **Discord / Fluxer.** Instance admins turn this on per platform with `PATCH /api/v1/bridge/settings { discord: { members: true } }` (Fluxer the same).
+  - The bot then identifies with the privileged **GUILD_MEMBERS** (2) and **GUILD_PRESENCES** (256) intents on top of its usual ones. They must be enabled for the bot in the Developer Portal.
+  - If the gateway refuses them (close 4014), the bot connects again without them, so the text bridge keeps running. `GET /bridge/settings` then shows `members: "intents_refused"` until the switch is saved again.
+  - `members` there is `"off"`, `"on"` or `"intents_refused"`.
+  - Each linked guild is asked for everyone once per gateway session (op 8 `{ guild_id, query: "", limit: 0, presences: true }`), at most once every 30 s per guild. The bot asks when the guild comes up (`GUILD_CREATE`), when it is linked or switched on, and when a list is wanted and empty.
+  - After that the roster follows `GUILD_MEMBERS_CHUNK`, `GUILD_MEMBER_ADD` / `UPDATE` / `REMOVE` and `PRESENCE_UPDATE`.
+  - Someone who shows up only in a `PRESENCE_UPDATE` (coming online) is looked up with `GET /guilds/:g/members/:u`, at most 30 a minute per guild.
+  - Each roster holds at most 5000 people; past that, people who are online push out people who are offline.
+  - The bridge's own bot is never listed.
+- **Matrix.** No switch is needed.
+  - The roster is everyone joined to the server's linked rooms (`GET /rooms/:id/joined_members` with the server's bot, read again at most every 10 minutes), kept up to date from the `m.room.member` events in `/sync`.
+  - The sync filter now lets `m.presence` through. `online` maps to `online`, `unavailable` to `idle` and `offline` to `offline`, and `status_msg` becomes `custom_status`. Matrix has no `dnd`.
+  - Homeservers that don't publish presence give `status: null`.
+
+**Reading**
+
+| route | result |
+|---|---|
+| `GET /api/v1/servers/:sid/bridged-members` (members of the server) | `{ server, bridges: [ B ] }`, one `B` per enabled bridge that shows its members |
+| `PATCH /api/v1/bridge/servers/:sid/members { platform, show_members?, show_presence? }` (Manage server) | switches for that bridge (both on at first); answers like `GET /bridge/servers/:sid`, whose bridges now carry `show_members`, `show_presence` and `members` |
+| `GET /api/v1/bridge/avatars/:key` (no auth) | `302` to the picture, re-hosted under `/uploads/bridge/avatars/` the first time it is asked for. Keys are only handed out for people in a list, so this is not an open proxy (`404` otherwise) |
+
+The fields of `B`:
+- `platform`, `platform_name`, `guild_name`.
+- `channels`: the cids of the channels linked to it. Clients show the section only in those channels.
+- `presence`: whether statuses are shown. With `false`, people come without `status` / `activity` / `custom_status`.
+- `big`: true when the guild has more than 1000 people. Then only people whose status isn't `offline` are listed, and none at all without `presence`.
+- `count`.
+- `unavailable?`: `"members_off"`, `"intents_refused"` or `"bridge_not_set_up"`.
+- `members: [ P ]`.
+
+The fields of `P`:
+- `id`: `"discord:<id>"`, `"fluxer:<id>"` or `"matrix:@user:server"`.
+- `ext_id`, `platform`, `name` (nick, then global name, then username), `username`.
+- `avatar`: a `/bridge/avatars/` URL, or null.
+- `bot?`.
+- `url?`: `https://discord.com/users/<id>` or `https://matrix.to/#/<mxid>`.
+- `status`: `"online"`, `"idle"`, `"dnd"`, `"offline"` or `null`.
+- `activity?`: `{ type: "playing" | "streaming" | "listening" | "watching" | "competing", name, detail? }`.
+- `custom_status?`.
+
+**Live**
+- `chat_bridged_presence { server, platform, members: [ P ], gone: [ id ] }` reports people who changed or joined and people who left. It is sent at most every 3 s per server, with up to 200 of each per frame.
+- In a `big` guild, someone going offline is in `gone`.
+- `chat_bridged_members_stale { server, platform }` means fetch the list again: a whole member chunk came in, or a switch changed.
+
+Bridged people are not members here. They have no roles or permissions, can't be DMed or mentioned, and get no Ember profile: clients show a small card with their name, picture, platform, status and a link to their profile over there.
+
 ## 17. CloudLink bridge
 
 A `logs` channel can join a **CloudLink 4** chat instead of being a webhook channel: `config = { mode: "cloudlink", url, room, username }` (Manage channels).
