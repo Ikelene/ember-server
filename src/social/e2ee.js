@@ -106,9 +106,11 @@ const accountOf = userId => db.get('SELECT * FROM e2ee_accounts WHERE user_id = 
 const clientsOf = a => { const d = parse(a?.clients_doc, null); return d && Array.isArray(d.list) ? d : { seq: 0, list: [] }; };
 const tries = { publish: limiter(5, 3600e3), passcode: limiter(60, 3600e3), recovery: limiter(60, 3600e3), link: limiter(20, 3600e3) };
 // accounts hosted here whose keys are kept here, signed in with one of their own clients (not through an OAuth app)
-function home(req) {
+// ownOnly: what only the homeserver's own clients may do. Unlocking and the first setup are open to any client signed in
+// (the passphrase guards the keys); replacing keys is not
+function home(req, { ownOnly = true } = {}) {
   people.mine(req.user); // 400 local_accounts_only (an account of another homeserver), 409 social_elsewhere (a Nookara account: its keys are at Nookara)
-  if (req.session?.app) throw err('own_clients_only', 403);
+  if (ownOnly && req.session?.app) throw err('own_clients_only', 403);
   return req.user;
 }
 const rules = () => ({ kinds: ['passphrase'], min_length: PASSPHRASE_MIN, argon2id: KDF_MIN });
@@ -144,7 +146,7 @@ function keysChanged(me) {
 
 // GET /me: do I have keys, and how are they locked
 function me(req) {
-  const u = home(req), id = people.fullId(u), a = accountOf(u.id);
+  const u = home(req, { ownOnly: false }), id = people.fullId(u), a = accountOf(u.id);
   const who = { id, owner: id, passcode_rules: rules() };
   if (!a) return { ...who, has: false };
   const by = Object.fromEntries(db.all('SELECT kind, type, salt, params, fails FROM e2ee_backups WHERE user_id = ?', u.id).map(r => [r.kind, r]));
@@ -156,7 +158,7 @@ function me(req) {
 }
 // POST / { enc_pub, sig_pub, passcode: {...}, recovery: {...}, replace? }: my first keys, or new ones when everything was lost
 function publish(req) {
-  const u = home(req), { enc_pub, sig_pub, passcode, recovery, replace } = req.body || {};
+  const u = home(req, { ownOnly: req.body?.replace === true }), { enc_pub, sig_pub, passcode, recovery, replace } = req.body || {};
   if (!isPub(enc_pub) || !isPub(sig_pub)) throw err('bad_key', 400);
   const p = cleanBackup('passcode', passcode), r = cleanBackup('recovery', recovery);
   const cur = accountOf(u.id);
@@ -177,7 +179,7 @@ function publish(req) {
 }
 // POST /unlock { kind: 'passcode' | 'recovery', auth }: the locked keys, once the guess is right
 function unlock(req) {
-  const u = home(req), kind = req.body?.kind === 'recovery' ? 'recovery' : 'passcode', auth = req.body?.auth;
+  const u = home(req, { ownOnly: false }), kind = req.body?.kind === 'recovery' ? 'recovery' : 'passcode', auth = req.body?.auth;
   if (!str(auth, 64)) throw err('missing_fields', 400);
   if (!tries[kind].hit(u.id)) throw err('rate_limited', 429);
   const b = db.get('SELECT blob_iv, blob_ct, auth_hash, fails FROM e2ee_backups WHERE user_id = ? AND kind = ?', u.id, kind);

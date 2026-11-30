@@ -219,7 +219,11 @@ test('only the account\'s own clients, on its own homeserver', async () => {
   // a session an OAuth app signed in with
   const viaApp = await reg(baseB, 'viaapp');
   db.run('UPDATE sessions SET app = ? WHERE hash = ?', JSON.stringify({ id: 'app1', name: 'Some app' }), crypto.createHash('sha256').update(viaApp.session).digest('hex'));
-  for (const [m, p, b] of [['get', '/me'], ['post', '', {}], ['post', '/unlock', { kind: 'passcode', auth: 'x' }], ['post', '/link', {}]]) {
+  // ... may read its keys' state, unlock and set up the first keys (the passphrase guards them), but not replace them or link
+  assert.equal((await viaApp.a.get(e2('/me'))).status, 200);
+  assert.equal((await viaApp.a.post(e2('/unlock'), { kind: 'passcode', auth: 'x' })).body.error, 'no_backup');
+  assert.equal((await viaApp.a.post(e2(''), {})).body.error, 'bad_key');
+  for (const [m, p, b] of [['post', '', { replace: true }], ['post', '/link', {}]]) {
     const r = await viaApp.a[m](e2(p), b);
     assert.deepEqual([r.status, r.body.error], [403, 'own_clients_only'], `${m} ${p}`);
   }
