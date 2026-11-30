@@ -1198,6 +1198,8 @@ Connect to `ws(s)://INSTANCE/gateway`.
 **Server to client** events have the same names and shapes as Nookara today:
 - Messages: `chat_message`, `chat_message_update`, `chat_message_delete`, `chat_reactions`, `chat_typing`, `chat_pins_update`
 - `chat_read_sync { sid, server, channel, cid, id }` goes to your own sockets when you read a channel further (`chat_read` or `POST /channels/:cid/read`), from any client: the other ones mark it read up to `id`.
+- `hide_client: true` on `auth`, `chat_send` or `POST /channels/:cid/messages`: the person chose not to share which app they use. The message gets no `via`, and their connection shows in the connected-clients list (§7.1) only as `{ via: { hidden: true }, state, connected_at }`.
+- DMs hosted here (§4d) take unencrypted messages (`message` text, files) while someone in the DM has no keys, unless the homeserver's `dms.require_encryption` is on (admin settings; discovery says `dms: { require_encryption }`). Refused: `e2ee_required` (with `forced: true` when the setting is the reason).
 - Server and roles: `chat_server_update`, `chat_server_removed`, `chat_roles_update`, `chat_perms_changed`
 - Channels and members: `chat_channels_update`, `chat_member_update`, `chat_members_stale`, `chat_emojis_update`, `chat_stickers_update`
 - Identity: `chat_identity_update`

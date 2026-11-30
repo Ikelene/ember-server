@@ -43,6 +43,8 @@ function clientInfo(c) {
 }
 // one /gateway socket -> its entry
 function socketEntry(st) {
+  // they chose not to share which app they use: only that a connection is there
+  if (st.hideClient) return { via: { hidden: true }, state: st.clientState || 'active', connected_at: st.connectedAt };
   const ua = uaInfo(st.ua), ci = st.client || {};
   return {
     via: viaOf(st.origin, st.ua, st.app),

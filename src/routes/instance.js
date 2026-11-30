@@ -35,6 +35,7 @@ function discovery({ legacy = false } = {}) {
     registration: mode === 'local' && (cfg.registration === 'open' || !auth.claimed()) ? 'open' : 'closed',
     features: { signing: nk, voice: require('../voice').available(), uploads: true, youtube: require('../youtube').enabled(), minecraft: true, bridges: require('../bridge').features(), member_presence: true, wake: true, server_profiles: true, account_profiles: mode === 'local' },
     max_upload_mb: cfg.max_upload_mb,
+    dms: { require_encryption: cfg.dms.require_encryption }, // §4d: false = unencrypted DM messages are let in while someone in the DM has no keys
     read_only: managed.readOnly(), // PROTOCOL §19.5
     managed: managed.view(), // the old hosted containers' plan (old clients read it), null otherwise
     ...require('../push').discovery(), // PROTOCOL §20: where a client registers its pushers

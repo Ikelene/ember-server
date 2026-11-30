@@ -581,3 +581,25 @@ test('a group DM: the owner adds someone, who gets what is sent from then on; a 
   assert.deepEqual((await bob.a.get(`/api/v2/social/dms/${enc(dm)}/rewrap?member=${enc(BO)}&kid=${enc(K.bo.kid)}`)).body.messages, []);
   assert.equal((await bob.a.post(`/api/v2/social/dms/${enc(dm)}/rewrap`, { member: BEA, kid: K.bea.kid, wraps: { [m1.id]: { e: 'x' } } })).body.error, 'invalid_wraps');
 });
+
+test('unencrypted DM messages: let in while someone has no keys, unless the homeserver forces encryption', async () => {
+  const nokey = await reg(baseB, 'nokey');
+  await nokey.a.patch('/api/v1/settings', { dm_from: 'anyone' });
+  let r = await bob.a.post('/api/v2/social/dms', { members: ['nokey'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const cid = r.body.dm.channel;
+  r = await post(bob, cid, { message: 'hi, no keys yet?' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.message.body, 'hi, no keys yet?');
+  r = await post(nokey, cid, { message: 'nope' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // edited as text again
+  const e = await nokey.a.patch(`/api/v1/messages/${r.body.message.id}`, { message: 'nope!' });
+  assert.equal(e.status, 200, JSON.stringify(e.body));
+  // the homeserver forces encryption: nothing unencrypted gets in
+  const config = require('../src/config');
+  config.update({ dms: { require_encryption: true } });
+  r = await post(bob, cid, { message: 'and now?' });
+  assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', true]);
+  config.update({ dms: { require_encryption: false } });
+});

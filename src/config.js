@@ -38,6 +38,8 @@ const DEFAULTS = {
   },
   // link previews (unfurl.js) are fetched by the homeserver; proxy: fetch them through this address ('' = directly)
   link_previews: { proxy: '' },
+  // DMs hosted here (PROTOCOL §4d): unencrypted messages are let in while someone in the DM has no keys, unless this forces encryption
+  dms: { require_encryption: false },
 };
 const CREATION_MODES = ['admins', 'allowlist', 'request', 'anyone'];
 // client-neutral invite links (https://<domain>/i/<slug>/<code>): the "Open in" buttons of the invite page. In a url
@@ -254,6 +256,10 @@ function sanitize(p, loose = false) {
   }
   if (p.uploads !== undefined) out.uploads = sanitizeUploads(p.uploads, bad);
   if (p.link_previews !== undefined) out.link_previews = sanitizeLinkPreviews(p.link_previews, bad);
+  if (p.dms !== undefined) {
+    if (!p.dms || typeof p.dms !== 'object' || Array.isArray(p.dms) || (p.dms.require_encryption !== undefined && typeof p.dms.require_encryption !== 'boolean')) bad('invalid_dms');
+    else if (p.dms.require_encryption !== undefined) out.dms = { require_encryption: p.dms.require_encryption };
+  }
   if (p.tags !== undefined) {
     const ok = Array.isArray(p.tags) && p.tags.length <= 8 && p.tags.every(t => typeof t === 'string' && t.trim().length >= 1 && t.trim().length <= 24 && !t.includes(','));
     if (ok) out.tags = [...new Set(p.tags.map(t => t.trim().toLowerCase()))]; else bad('invalid_tags');
@@ -271,6 +277,7 @@ function get() {
   v.branding = data.branding || {};
   v.uploads = uploadsOf(data.uploads);
   v.link_previews = { proxy: data.link_previews?.proxy || '' };
+  v.dms = { require_encryption: data.dms?.require_encryption === true };
   if (env('NOOKARA_URL')) v.nookara_url = normalizeOrigin(env('NOOKARA_URL')) || v.nookara_url;
   v.public_url = normalizeOrigin(env('PUBLIC_URL') || v.public_url || `http://localhost:${PORT}`);
   v.nookara_url = normalizeOrigin(v.nookara_url);
@@ -388,7 +395,7 @@ function adminView() {
     youtube: v.youtube, nookara_registration: v.nookara_registration, tags: v.tags, ember_clients: v.ember_clients,
     push: v.push, invites: v.invites,
     // what uploads and link previews cost the homeserver (storage / expiry / files per member: GET /api/v2/homeserver/limits)
-    uploads: v.uploads, link_previews: v.link_previews,
+    uploads: v.uploads, link_previews: v.link_previews, dms: v.dms,
     image_compression_available: require('./images').available(), video_compression_available: require('./video').available(),
     bridges: { discord_oauth: v.bridges.discord_oauth ? { client_id: v.bridges.discord_oauth.client_id, has_secret: !!v.bridges.discord_oauth.client_secret } : null, discord_shards: v.bridges.discord_shards },
     voice: { cf_app_id: v.voice.cf_app_id, has_app_secret: !!v.voice.cf_app_secret, cf_turn_key_id: v.voice.cf_turn_key_id, has_turn_token: !!v.voice.cf_turn_token },

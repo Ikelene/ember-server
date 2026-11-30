@@ -179,7 +179,8 @@ async function onFrame(sock, msg) {
       }
       case 'chat_send': {
         const ctx = C().findChannel(msg.channel, me);
-        const message = await M().postMessage(me, ctx, msg.message, { replyTo: msg.reply_to, attachments: msg.attachments, signature: msg.signature, scopes: st.scopes, origin: st.origin, ua: st.ua, app: st.app, alias: msg.alias, sticker: msg.sticker, enc: msg.enc });
+        const hide = st.hideClient || msg.hide_client === true; // (the message says nothing about the app it came from)
+        const message = await M().postMessage(me, ctx, msg.message, { replyTo: msg.reply_to, attachments: msg.attachments, signature: msg.signature, scopes: st.scopes, origin: hide ? null : st.origin, ua: hide ? null : st.ua, app: hide ? null : st.app, alias: msg.alias, sticker: msg.sticker, enc: msg.enc });
         reply({ type: 'chat_ack', nonce: msg.nonce, message });
         break;
       }
@@ -223,7 +224,7 @@ function doAuth(sock, msg) {
   if (s.user.banned) return sock.close(4003, 'banned');
   const st = sock.bf;
   clearTimeout(st.timer);
-  Object.assign(st, { authed: true, user: s.user, scopes: s.scopes, app: s.app || null, connectedAt: Date.now(), client: CL().clientInfo(msg.client), mobile: msg.mobile === true });
+  Object.assign(st, { authed: true, user: s.user, scopes: s.scopes, app: s.app || null, connectedAt: Date.now(), client: CL().clientInfo(msg.client), mobile: msg.mobile === true, hideClient: msg.hide_client === true }); // (hide_client: Privacy > don't share which app I use)
   if (['active', 'background', 'notifications'].includes(msg.state)) st.clientState = msg.state;
   try { db.run('UPDATE users SET last_connect = ? WHERE id = ?', Date.now(), s.user.id); } catch (e) { console.error('[gateway] last_connect', e.message); }
   if (!byUser.has(s.user.id)) byUser.set(s.user.id, new Set());

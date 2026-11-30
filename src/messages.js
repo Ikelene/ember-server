@@ -365,7 +365,11 @@ function postWebhook(ctx, hook, { body, username, avatar, embeds, attachments })
 // alias (bots only): { name, avatar_url } shows another name and picture on this message (see cleanAlias)
 async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc } = {}) {
   const { ch, c, snap } = ctx;
-  if (c.kind === 'dm') return postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain: given(text) || given(attachments) || given(embeds) || given(components) || given(sticker) || given(signature) || given(alias) || !!interaction });
+  if (c.kind === 'dm') {
+    // text (and files) without an envelope: an unencrypted DM message, while the homeserver lets them in (plainDm)
+    if ((enc === undefined || enc === null) && (given(text) || given(attachments)) && !given(embeds) && !given(components) && !given(sticker) && !given(alias) && !interaction) return postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app });
+    return postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain: given(text) || given(attachments) || given(embeds) || given(components) || given(sticker) || given(signature) || given(alias) || !!interaction });
+  }
   if (enc !== undefined && enc !== null) throw err('e2ee_not_here', 400);
   let stickerId = null;
   if (sticker != null && sticker !== '') {
@@ -432,9 +436,38 @@ async function postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain }) {
   if (replyTo != null && /^\d{1,15}$/.test(String(replyTo))) reply = db.get('SELECT id FROM messages WHERE id = ? AND channel_id = ?', Number(replyTo), ch.id)?.id ?? null;
   return insertMessage(ctx, { userId: me.id, body: '', replyTo: reply, enc: clean, via: viaOf(origin, ua, app) });
 }
+// ---------- unencrypted DM messages ----------
+// A homeserver lets them in unless config dms.require_encryption is on, and only while someone in the DM has no keys
+// (once everyone has set up, messages have to be sealed: a client that didn't know gets e2ee_required and seals it).
+async function someoneWithoutKeys(c) {
+  const keys = require('./social/keys');
+  for (const u of db.all('SELECT u.* FROM users u JOIN members m ON m.user_id = u.id WHERE m.community_id = ?', c.id)) {
+    if (!keys.accountKid(await keys.docFor(u).catch(() => null)) && !keys.accountKid(await keys.docFor(u, { fresh: true }).catch(() => null))) return true;
+  }
+  return false;
+}
+async function plainDmAllowed(c) {
+  if (config.get().dms?.require_encryption) throw err('e2ee_required', 400, { forced: true });
+  if (!(await someoneWithoutKeys(c))) throw err('e2ee_required', 400);
+}
+async function postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app }) {
+  const { ch, c, snap } = ctx;
+  if (!snap.isMember(me.id)) throw err('not_a_member', 403);
+  if (!snap.canPost(ch, me.id)) throw err('no_send_permission', 403);
+  await plainDmAllowed(c);
+  const body = normBody(text), atts = cleanAttachments(attachments);
+  if (!body.trim() && !atts.length) throw err('empty_message');
+  assertLength(c, text);
+  if (!sendLimit.hit(me.id)) throw err('rate_limited', 429);
+  if (me.kind === 'remote') require('./federation/limits').hit(me.domain, 'messages');
+  let reply = null;
+  if (replyTo != null && /^\d{1,15}$/.test(String(replyTo))) reply = db.get('SELECT id FROM messages WHERE id = ? AND channel_id = ?', Number(replyTo), ch.id)?.id ?? null;
+  return insertMessage(ctx, { userId: me.id, body, replyTo: reply, attachments: atts, suppressEmbeds: true, via: viaOf(origin, ua, app) });
+}
 async function editSealed(r, me, ctx, enc, plain) {
   const { c, snap } = ctx;
-  if (Number(r.user_id) !== Number(me.id) || r.system || !r.enc) throw err('not_allowed', 403);
+  if (Number(r.user_id) !== Number(me.id) || r.system) throw err('not_allowed', 403);
+  if (!r.enc) return editPlainDm(r, me, ctx, enc, plain);
   const clean = await sealedIn(c, enc, plain);
   db.run('UPDATE messages SET enc = ?, edited_at = ? WHERE id = ?', JSON.stringify(clean), Date.now(), r.id);
   const msg = viewById(r.id, snap);
@@ -443,10 +476,25 @@ async function editSealed(r, me, ctx, enc, plain) {
   return msg;
 }
 
+// an unencrypted DM message edited: as text again (allowed under the same rule as sending one)
+async function editPlainDm(r, me, ctx, enc, plain) {
+  const { c, snap } = ctx;
+  if (enc !== undefined && enc !== null) throw err('not_allowed', 403);
+  if (!plain || typeof ctx.text !== 'string') throw err('invalid_edit', 400);
+  await plainDmAllowed(c);
+  assertLength(c, ctx.text);
+  const body = normBody(ctx.text);
+  if (!body.trim() && !r.attachments) throw err('empty_message');
+  db.run('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', body, Date.now(), r.id);
+  const msg = viewById(r.id, snap);
+  gateway.emit(c.id, { type: 'chat_message_update', message: msg, __via: parseVia(r.via) });
+  runHooks(editHooks, msg, ctx);
+  return msg;
+}
 // undefined text/embeds/components/interaction/alias = keep them (alias: null clears it). silent skips the (edited) mark
 async function editMessage(id, me, text, { signature, scopes, embeds, components, interaction, silent, attachments, alias, enc } = {}) {
   const { r, ch, c, snap } = messageCtx(id, me);
-  if (c.kind === 'dm') return editSealed(r, me, { ch, c, snap }, enc, given(text) || given(attachments) || given(embeds) || given(components) || given(signature) || given(alias));
+  if (c.kind === 'dm') return editSealed(r, me, { ch, c, snap, text }, enc, given(text) || given(attachments) || given(embeds) || given(components) || given(signature) || given(alias));
   if (enc !== undefined && enc !== null) throw err('e2ee_not_here', 400);
   if (Number(r.user_id) !== Number(me.id)) throw err('not_allowed', 403);
   const aliasRow = cleanAlias(me, alias);
