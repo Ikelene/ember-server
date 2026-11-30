@@ -365,6 +365,22 @@ test('search operators: from: in: has:', async () => {
   assert.equal((await q('has:video')).total, 0);
 });
 
+test('search operators: mentions: before: after: pinned:', async () => {
+  const p = (await alice.a.post(`/api/v1/channels/${general}/messages`, { message: `okapi hi <@${carol.user.id}>` })).body.message;
+  await bob.a.post(`/api/v1/channels/${general}/messages`, { message: 'okapi plain' });
+  await alice.a.put(`/api/v1/messages/${p.id}/pin`);
+  const q = async s => (await carol.a.get(S('/search?q=' + encodeURIComponent(s)))).body;
+  assert.equal((await q('okapi')).total, 2);
+  assert.equal((await q('okapi mentions:carol')).total, 1);
+  assert.equal((await q('mentions:me okapi')).total, 1);
+  assert.equal((await bob.a.get(S('/search?q=' + encodeURIComponent('mentions:me okapi')))).body.total, 0);
+  assert.equal((await q('okapi pinned:yes')).messages[0].id, p.id);
+  assert.equal((await q('okapi pinned:no')).total, 1);
+  assert.equal((await q('okapi before:2000-01-01')).total, 0);
+  assert.equal((await q('okapi after:2000-01-01')).total, 2);
+  assert.equal((await q('mentions:nobodyhere')).total, 0);
+});
+
 test('identities accept bot principals and user objects carry the BOT flag', async () => {
   assert.equal((await alice.a.get('/api/v1/identities?ids=b:99')).status, 200);
 });

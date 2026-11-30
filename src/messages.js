@@ -632,8 +632,19 @@ function search(cid, me, q) {
   const rows = db.all(`${SELECT_MSG} WHERE m.channel_id = ? AND m.body LIKE ? ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`, ch.id, `%${likeEsc(q)}%`, S().get(c).messages.search_results);
   return { messages: rows.map(r => messageView(r, snap)) };
 }
-// whole community: from:name in:channel has:image|video|file|link|embed|sound|audio
-function searchServer(sid, me, raw, { offset } = {}) {
+// mentions:name (a member or a role, mentions:"two words" for a role with spaces, mentions:me for what pings you),
+// before:/after:YYYY-MM-DD in the searcher's time zone (tz = their getTimezoneOffset), pinned:yes|no
+function searchFilters(q, tz) {
+  const out = { mentions: [], before: null, after: null, pinned: null };
+  const off = Math.max(-840, Math.min(840, Number(tz) || 0)) * 60000;
+  const day = s => { const t = Date.parse(s + 'T00:00:00Z'); return Number.isFinite(t) ? t + off : null; };
+  q = q.replace(/(?:^|\s)mentions:(?:"([^"]{1,40})"|@?([^\s"]{1,40}))/gi, (a, quoted, bare) => { out.mentions.push((quoted || bare).toLowerCase()); return ' '; });
+  q = q.replace(/(?:^|\s)(before|after):(\d{4}-\d{2}-\d{2})/gi, (a, k, v) => { const t = day(v); if (t != null) out[k.toLowerCase()] = k.toLowerCase() === 'after' ? t + 86400000 : t; return ' '; });
+  q = q.replace(/(?:^|\s)pinned:(yes|no|true|false)/gi, (a, v) => { out.pinned = /^(yes|true)$/i.test(v); return ' '; });
+  return { q, ...out };
+}
+// whole community: from:name in:channel has:image|video|file|link|embed|sound|audio, plus searchFilters
+function searchServer(sid, me, raw, { offset, tz } = {}) {
   const { c, snap } = C.memberCommunity(sid, me);
   const per = S().get(c).messages.search_results;
   let q = String(raw || '').slice(0, 200);
@@ -641,10 +652,11 @@ function searchServer(sid, me, raw, { offset } = {}) {
   const from = take(/(?:^|\s)from:@?([\w.-]{2,32})/gi);
   const inCh = take(/(?:^|\s)in:#?([a-z0-9_-]{1,40})/gi);
   const has = take(/(?:^|\s)has:(image|video|file|link|embed|sound|audio)/gi);
-  q = q.trim();
+  const f = searchFilters(q, tz);
+  q = f.q.trim();
   let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles', 'starboard'].includes(c.type) && !(c.type === 'game' && C.cfgOf(c).purpose !== 'chat') && readsHistory(snap, c, me.id));
   if (inCh.length) list = list.filter(c => inCh.includes(c.name.toLowerCase()));
-  if (!list.length || (!q && !from.length && !has.length)) return { messages: [], total: 0 };
+  if (!list.length || (!q && !from.length && !has.length && !f.mentions.length && f.before == null && f.after == null && f.pinned == null)) return { messages: [], total: 0 };
   let where = `m.channel_id IN (${db.inList(list)}) AND m.system = 0`;
   const params = list.map(c => c.id);
   if (q) { where += " AND m.body LIKE ? ESCAPE '\\'"; params.push(`%${likeEsc(q)}%`); }
@@ -657,8 +669,27 @@ function searchServer(sid, me, raw, { offset } = {}) {
     else if (h === 'link') where += " AND m.body LIKE '%http%'";
     else if (h === 'embed') where += ' AND m.embeds IS NOT NULL';
   }
+  for (const name of f.mentions) {
+    const ors = [];
+    if (name === 'me') {
+      ors.push("m.body LIKE ? ESCAPE '\\'", "m.body LIKE ? ESCAPE '\\'", 'r.user_id = ?', 'm.mention_everyone > 0');
+      params.push(`%<@${likeEsc(me.principal)}>%`, `%<@!${likeEsc(me.principal)}>%`, me.id);
+      for (const id of snap.roleIds(me.id)) { ors.push("(',' || m.mention_roles || ',') LIKE ?"); params.push(`%,${id},%`); }
+    } else {
+      for (const u of db.all('SELECT principal FROM users WHERE LOWER(username) = ? LIMIT 5', name)) {
+        ors.push("m.body LIKE ? ESCAPE '\\'", "m.body LIKE ? ESCAPE '\\'");
+        params.push(`%<@${likeEsc(u.principal)}>%`, `%<@!${likeEsc(u.principal)}>%`);
+      }
+      for (const r of snap.roles.filter(r => !r.is_default && r.name.toLowerCase() === name)) { ors.push("(',' || m.mention_roles || ',') LIKE ?"); params.push(`%,${r.id},%`); }
+      if (name === 'everyone' || name === 'here') ors.push(`m.mention_everyone = ${name === 'everyone' ? 1 : 2}`);
+    }
+    where += ors.length ? ` AND (${ors.join(' OR ')})` : ' AND 0';
+  }
+  if (f.before != null) { where += ' AND m.created_at < ?'; params.push(f.before); }
+  if (f.after != null) { where += ' AND m.created_at >= ?'; params.push(f.after); }
+  if (f.pinned != null) where += f.pinned ? ' AND m.pinned_at IS NOT NULL' : ' AND m.pinned_at IS NULL';
   const off = Math.max(0, Math.min(Number(offset) || 0, 500));
-  const from_ = ' FROM messages m LEFT JOIN users u ON u.id = m.user_id';
+  const from_ = ' FROM messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to';
   const rows = db.raw().prepare(`${SELECT_MSG} WHERE ${where} ORDER BY m.id DESC LIMIT ${per} OFFSET ${off}`).all(...params);
   const total = db.raw().prepare(`SELECT COUNT(*) AS n${from_} WHERE ${where}`).get(...params).n;
   return { messages: rows.map(r => ({ ...messageView(r, snap), channel_name: snap.channels.find(c => c.id === r.channel_id)?.name })), total };

@@ -19,7 +19,7 @@ function register(app) {
   }));
   app.post(v1('/channels/:cid/read'), req => { M.markRead(req.params.cid, req.user, req.body?.id ?? req.body?.message_id); });
   app.get(v1('/channels/:cid/search'), req => M.search(req.params.cid, req.user, req.query.q));
-  app.get(v1('/servers/:sid/search'), req => M.searchServer(req.params.sid, req.user, req.query.q, { offset: req.query.offset }));
+  app.get(v1('/servers/:sid/search'), req => M.searchServer(req.params.sid, req.user, req.query.q, { offset: req.query.offset, tz: req.query.tz }));
   app.get(v1('/channels/:cid/pins'), req => M.pins(req.params.cid, req.user));
   app.patch(v1('/messages/:id'), async req => {
     const text = req.body?.message ?? req.body?.body;
