@@ -55,7 +55,8 @@ function list(me) {
   };
   const of = state => rows.filter(r => r.state === state).map(r => {
     const st = state === 'friend' ? statusOf(r.peer) : null;
-    return { ...people.snippet(r.peer), since: r.updated_at, ...(r.message ? { message: r.message } : {}), ...(st ? { presence: { status: st } } : {}) };
+    const f = require('../account-flags').flagFor(r.peer, me); // (a request from a flagged account says so, §4c.8)
+    return { ...people.snippet(r.peer), ...(f ? { flag: f } : {}), since: r.updated_at, ...(r.message ? { message: r.message } : {}), ...(st ? { presence: { status: st } } : {}) };
   });
   return { friends: of('friend'), incoming: of('incoming'), outgoing: of('outgoing'), blocked: of('blocked') };
 }

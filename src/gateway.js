@@ -106,7 +106,19 @@ function pushToUser(userId, obj) {
   }
 }
 function pushToAdmins(obj) { for (const [uid, set] of byUser) { const u = set.values().next().value?.bf?.user; if (u && auth.isAdmin(u)) for (const sock of set) send(sock, obj); } }
-function broadcastAll(obj) { for (const sock of all) if (authed(sock)) send(sock, obj); }
+// every signed-in client; with `each(user)`, what that client gets is worked out per account (null: nothing)
+function broadcastAll(obj, each = null) {
+  const per = new Map();
+  for (const sock of all) {
+    if (!authed(sock)) continue;
+    if (!each) { send(sock, obj); continue; }
+    const u = sock.bf?.user;
+    if (!u) continue;
+    if (!per.has(u.id)) per.set(u.id, each(u));
+    const out = per.get(u.id);
+    if (out) send(sock, out);
+  }
+}
 
 function closeAll(code, reason) { for (const sock of all) { try { sock.close(code, reason); } catch { /* gone */ } } }
 // some people's sockets only (a restored server: its members reconnect, nobody else notices)

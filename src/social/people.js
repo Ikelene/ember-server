@@ -14,6 +14,7 @@ const where = require('./where');
 const { KIND_NOOKARA } = require('../compat');
 const AP = () => require('../account-profile');
 const gateway = () => require('../gateway');
+const flags = () => require('../account-flags');
 
 const CACHE_TTL = 10 * 60 * 1000;
 const NAME = /^[a-z0-9_.-]{1,32}$/;
@@ -132,7 +133,8 @@ function cleanProfile(o, id) {
   const status = PRESENCE.includes(o.presence?.status) ? o.presence.status : 'offline';
   const activity = text(o.presence?.activity, 128);
   return { ...s, bio: text(o.bio, 300), pronouns: text(o.pronouns, 40), banner_url: urlIn(o.banner_url), color: /^#[0-9a-f]{6}$/i.test(String(o.color || '')) ? o.color : null,
-    presence: { status, ...(activity ? { activity } : {}) }, updated_at: Number.isFinite(o.updated_at) ? o.updated_at : null };
+    presence: { status, ...(activity ? { activity } : {}) }, updated_at: Number.isFinite(o.updated_at) ? o.updated_at : null,
+    ...(flags().cleanHome(o.home_flag) ? { home_flag: flags().cleanHome(o.home_flag) } : {}) }; // (what its homeserver flagged it as, §4c.8)
 }
 // the profile of an account of another homeserver: asked over s2s, kept for ten minutes; an old copy is better than none
 // the presence of accounts elsewhere as their homeservers last said it (s2s presence, friends.js): kept in memory, so a list
@@ -167,11 +169,13 @@ function refreshLater(ids) {
   }
 }
 // GET /api/v2/social/profile/:id
+// (with the warning flag the asker sees on it, §4c.8; another homeserver's own word about its account is not passed on raw)
 async function getProfile(me, rawId) {
   const p = mustParse(rawId);
-  if (p.local) return { profile: localProfile(p.user, p.user.id === me.id || require('./friends').areFriends(p.user, fullId(me))) };
+  const withFlag = o => { const { home_flag: _, ...rest } = o; const f = flags().flagFor(p.id, me); return f ? { ...rest, flag: f } : rest; };
+  if (p.local) return { profile: withFlag(localProfile(p.user, p.user.id === me.id || require('./friends').areFriends(p.user, fullId(me)))) };
   mine(me);
-  return { profile: await profile(p.id) };
+  return { profile: withFlag(await profile(p.id)) };
 }
 
 function register(app) {
@@ -183,7 +187,8 @@ function register(app) {
   // presence is for friends: a homeserver sees it only for accounts that have a friend there
   s2s.on(app, 'GET', '/profile/:id', (req, hs) => {
     const u = s2s.localAccount(req.params.id);
-    return localProfile(u, require('./friends').hasFriendAt(u, hs.domain));
+    const home = flags().homeOf(fullId(u)); // (this homeserver's warning flag on its own account, §4c.8)
+    return { ...localProfile(u, require('./friends').hasFriendAt(u, hs.domain)), ...(home ? { home_flag: home } : {}) };
   });
 }
 

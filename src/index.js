@@ -39,6 +39,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./invite-page').register(app); // client-neutral invite links (GET /i/<slug>/<code>)
   require('./federation').register(app); // cross-homeserver sign-in and federation safety (PROTOCOL §4b)
   require('./social').register(app); // friends, DMs, profiles and keys between homeservers (PROTOCOL §4c)
+  require('./account-flags').register(app); // warning flags admins put on accounts (PROTOCOL §4c.8)
   require('./routes/chat').register(app);
   require('./routes/messages').register(app);
   require('./routes/extras').register(app);

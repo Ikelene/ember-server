@@ -582,11 +582,41 @@ To take part, a homeserver (for a domain `d`) serves:
 1. `https://d/.well-known/ember` with `homeserver: { domain: d }` (or one delegation), `jwks_uri` on its own origin, `federation` (§4b) and, when its social API is not at the default paths, `social: { api_url, s2s_url }`;
 2. its JWKS (Ed25519 keys with `kid`), and signs every s2s request as in 4c.1;
 3. `GET <api_url>/users/lookup?handle=`;
-4. under `<s2s_url>`: `GET keys/<id>` answering the key document of 4c.6 and passing other homeservers' documents on unchanged; `friend_request`, `friend_accept`, `friend_remove`, `block`, `unblock`, `dm_pointer`, `dm_activity`, `GET profile/<id>`, `GET keys/<id>` (and `presence` if it wants it), verifying each request as in 4c.1 and answering unknown calls with 404;
+4. under `<s2s_url>`: `GET keys/<id>` answering the key document of 4c.6 and passing other homeservers' documents on unchanged; `friend_request`, `friend_accept`, `friend_remove`, `block`, `unblock`, `dm_pointer`, `dm_activity`, `GET profile/<id>` (with `home_flag` if it flags its accounts, 4c.8), `GET keys/<id>` (and `presence` if it wants it), verifying each request as in 4c.1 and answering unknown calls with 404;
 5. to host DMs for members elsewhere: cross-homeserver sign-in (§4b, `POST <origin>/api/v2/auth/remote`) and, for those sessions, the message routes and gateway of §6-§7 on the DM's `channel`, plus `GET <api_url>/social/dms` (so a member's client finds `sid` and `channel`) and the `leave` / `rename` / `remove` routes; it sends `dm_pointer` / `dm_activity` as in 4c.4; and it follows the host rules of §4d.3 (sealed envelopes only, nothing readable stored or sent on);
 6. to let its accounts join DMs hosted elsewhere: `remote-token` (§4b), pointers kept from `dm_pointer` / `dm_activity`, the home API of §4d.2 for their keys, and `POST <api_url>/social/reports` (§4d.4).
 
 A homeserver that only wants friends, profiles and keys can answer `dm_pointer` with `403 dm_not_allowed` and never host a DM.
+
+#### 4c.8 Warning flags on accounts
+
+A homeserver's admins (owner + instance admins, §5) can put a **warning flag** on any account, of this homeserver or another one. It is a warning for people, not a ban: the account keeps working. Ember shows a badge on the profile and a warning in a DM with it ("this account may be a spammer or scammer; verify everything they tell you, or don't talk to them").
+
+Flag types: `spam` (Spam), `scam` (Potential scammer), `impersonation` (Impersonating someone), `custom` (a label of the admin's own, up to 40 characters). An optional `reason` (up to 300 characters). One flag per account; setting one again replaces it. Table `account_flags (account_id = full stable id, type, label, reason, set_by, set_at)`.
+
+What a client gets, as `flag` on an account:
+```jsonc
+{ "type": "scam", "label": "Potential scammer", "reason": "Asks people for gift cards", "set_at": 1764200000000,
+  "source": "homeserver",     // "homeserver": this homeserver flagged an account of another one; "home": the account's own homeserver flagged it
+  "domain": "b.example",      // the homeserver that set it ("Flagged by b.example")
+  "set_by": { ... }, "own": true }   // only for admins of this homeserver, on its own flags
+```
+It is on: `GET /api/v2/social/profile/<id>` (`profile.flag`), every DM's `members[]` (`GET /api/v2/social/dms[/<id>]`, `social_dm_update`), friend lists (`GET /api/v2/social/friends`, incoming requests included) and `GET /api/v1/servers/:sid/members`.
+
+**Whose flags.** Someone sees exactly two kinds of flag:
+1. their own homeserver's (the one they signed in to with their own account), about any account anywhere;
+2. the flag an account's **own** homeserver set on it. That homeserver puts it in the s2s profile (§4c.5) as `home_flag: { type, label, reason, set_at }`; other homeservers keep it with the profile (10 minutes) and show it to their people as `source: "home"`. A `home_flag` with an unknown `type` is dropped.
+
+A homeserver never passes on what it flagged about other homeservers' accounts (a DM host's member list carries no flags), so no homeserver can flag another's accounts for anyone but its own people. A cross-homeserver session only sees the host's flags on the host's own accounts. The flagged account never sees its own flag; bots never see flags; people see which homeserver set a flag, never which admin.
+
+Admin routes (homeserver admins, `403 not_allowed` otherwise):
+- `GET /api/v2/homeserver/flags` -> `{ flags: [{ account, type, label, custom_label, reason, set_by, set_at }], types }`
+- `GET /api/v2/homeserver/flags/<id>` -> `{ account, flag | null, types }`
+- `PUT /api/v2/homeserver/flags/<id> { type, label?, reason? }` -> `{ account, flag }`. `400 invalid_flag_type | label_required | cannot_flag_yourself`, `403 cannot_flag_admin` (an admin of this homeserver), `404 user_not_found` (an account of another homeserver is looked up there; one already known here may be flagged while its homeserver does not answer).
+- `DELETE /api/v2/homeserver/flags/<id>` -> `{ ok }`, `404 not_flagged`.
+- `GET /api/v2/homeserver/audit[?action=&before=&limit=]` -> `{ entries: [{ id, action, actor, target, details, created_at }], has_more, actions }`: the homeserver's own audit log (what is not about one community). Every set and clear is recorded (`account_flag_set` / `account_flag_clear`, `details.previous` = what it was).
+
+Gateway: after a change every connected client that may see it gets `{ type: "account_flag_update", account: "<id>", flag: <as that client sees it> | null }` (not the flagged account's own clients).
 
 ### 4d. End-to-end encrypted DMs
 

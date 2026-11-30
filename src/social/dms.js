@@ -18,6 +18,7 @@ const friends = require('./friends');
 const where = require('./where');
 const gateway = () => require('../gateway');
 const C = () => require('../communities');
+const flags = () => require('../account-flags');
 
 const MAX_MEMBERS = 10, MAX_POINTERS = 500;
 const createLimit = limiter(30, 3600 * 1000); // DMs started per account
@@ -44,7 +45,8 @@ function view(c, me) {
   const read = db.get('SELECT last_read_id FROM read_state WHERE user_id = ? AND channel_id = ?', me.id, ch.id)?.last_read_id ?? 0;
   const unread = db.get('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id <> ?)', ch.id, read, me.id).n;
   const last = db.get('SELECT created_at FROM messages WHERE id = ?', ch.last_message_id)?.created_at;
-  return { ...describe(c), host_origin: config.publicUrl(), last_message_id: String(ch.last_message_id || 0), unread, mention: false, hosted_here: true, updated_at: last || c.created_at };
+  const d = describe(c);
+  return { ...d, members: flags().decorate(d.members, me), host_origin: config.publicUrl(), last_message_id: String(ch.last_message_id || 0), unread, mention: false, hosted_here: true, updated_at: last || c.created_at };
 }
 // "<sid>@<this homeserver>" (or just the sid) -> the DM, for one of its members
 function hosted(rawId, me) {
@@ -332,9 +334,10 @@ const one = (me, rawId) => ({ dm: notHere(rawId) ? pointerView(pointer(me, rawId
 const json = (text, fallback) => { try { return JSON.parse(text) ?? fallback; } catch { return fallback; } };
 function pointerView(r) {
   const x = json(r.extra_json, {}) || {};
+  const viewer = auth.userById(r.user_id); // (members carry the warning flags they see, §4c.8)
   return {
     id: r.dm_id, host: r.host_domain, host_origin: r.host_origin, name: r.name || null, group: !!x.group, owner: x.owner || null, sid: x.sid || null, channel: x.channel || null,
-    members: json(r.members_json, []), created_at: x.created_at || null, e2ee: true, last_message_id: r.last_message_id || '0', unread: r.unread, mention: !!r.mention, hosted_here: false, updated_at: r.updated_at,
+    members: flags().decorate(json(r.members_json, []), viewer), created_at: x.created_at || null, e2ee: true, last_message_id: r.last_message_id || '0', unread: r.unread, mention: !!r.mention, hosted_here: false, updated_at: r.updated_at,
   };
 }
 function pointer(me, rawId) {

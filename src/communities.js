@@ -558,7 +558,8 @@ function memberList(sid, me) {
   const { c, snap } = memberCommunity(sid, me);
   const users = db.all('SELECT u.*, m.joined_at FROM users u JOIN members m ON m.user_id = u.id WHERE m.community_id = ? ORDER BY u.id', c.id);
   const mgr = snap.can(me.id, P.MANAGE_USERS); // Manage users: when each person last connected (null = never / unknown)
-  return { server: c.sid, members: users.map(u => (mgr ? { ...memberView(snap, u), last_login: u.last_connect || null, last_online: u.last_online || null, online: require('./gateway').isOnline(u.id) } : memberView(snap, u))) };
+  const F = require('./account-flags'), P2 = require('./social/people'); // (each member with the warning flag the asker sees, §4c.8)
+  return { server: c.sid, members: users.map(u => { const v = mgr ? { ...memberView(snap, u), last_login: u.last_connect || null, last_online: u.last_online || null, online: require('./gateway').isOnline(u.id) } : memberView(snap, u); const f = F.flagFor(P2.fullId(u), me); return f ? { ...v, flag: f } : v; }) };
 }
 function moderateMember(sid, me, targetPrincipal, action) {
   const { c, snap } = memberCommunity(sid, me);

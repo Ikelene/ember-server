@@ -446,6 +446,13 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS bot_tokens_user ON bot_tokens(user_id);`,
   // v38: a signed message that moved here keeps the payload it was signed as (moved-signatures.js, PROTOCOL §8 "Moved messages")
   d => { if (!d.prepare('PRAGMA table_info(messages)').all().some(x => x.name === 'sig_orig')) d.exec('ALTER TABLE messages ADD COLUMN sig_orig TEXT'); },
+  // v39: warning flags homeserver admins put on accounts (account-flags.js, PROTOCOL §4c.8), keyed by the full id so an
+  // account of any homeserver can have one, and the homeserver's own audit log (what is not about one community)
+  `CREATE TABLE IF NOT EXISTS account_flags (account_id TEXT PRIMARY KEY, type TEXT NOT NULL, label TEXT, reason TEXT NOT NULL DEFAULT '', set_by INTEGER, set_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS homeserver_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER, action TEXT NOT NULL, target_kind TEXT, target_id TEXT, target_name TEXT, details TEXT, created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS homeserver_audit_action ON homeserver_audit(action, id);`,
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet
