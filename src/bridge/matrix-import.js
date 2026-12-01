@@ -14,6 +14,10 @@ const config = require('../config');
 const { P, EVERYONE_DEFAULT } = require('../perms');
 const { err, clean, normalizeOrigin } = require('../util');
 const MX = require('./matrix');
+const auth = require('../auth');
+const exp = () => require('../export');
+// who may start one: anyone who may create a server, or (into) the owner / admins of the server it goes into
+const mayImport = (me, into) => (into ? exp().importTarget(me, into) : C.assertMayCreate(me));
 
 const V3 = '/_matrix/client/v3';
 const enc = encodeURIComponent;
@@ -33,30 +37,30 @@ function sessionOf(me) {
   const s = sessions.get(me.id);
   if (s && Date.now() - s.at < TTL) return s;
   sessions.delete(me.id);
-  if (canBridge() && MX.configured() && MX.botId()) {
+  if (auth.isAdmin(me) && canBridge() && MX.configured() && MX.botId()) { // (the homeserver's own bot: its admins only)
     if (!saved || saved.bot !== MX.botId()) saved = { saved: true, bot: MX.botId(), snap: null };
     return saved;
   }
   return null;
 }
 const need = me => { const s = sessionOf(me); if (!s) throw err('bridge_not_set_up', 503, { platform: 'matrix' }); return s; };
-const auth = s => (s.saved ? {} : { token: s.token, base: s.base });
-const call = (s, method, route, body, o = {}) => MX.api(method, route, body, { ...o, ...auth(s) });
+const authOf = s => (s.saved ? {} : { token: s.token, base: s.base });
+const call = (s, method, route, body, o = {}) => MX.api(method, route, body, { ...o, ...authOf(s) });
 
-function view(me) {
-  C.assertMayCreate(me);
+function view(me, into = null) {
+  mayImport(me, into);
   const s = sessionOf(me);
   return { ready: !!s, bot: s ? s.bot : null, saved: !!s?.saved, can_bridge: canBridge() };
 }
 async function setBot(me, v) {
-  C.assertMayCreate(me);
+  mayImport(me, v.into ? String(v.into) : null);
   const token = MX.cleanToken(v.token);
   if (!token) throw err('invalid_token', 400, { platform: 'matrix' });
   const base = await MX.discover(MX.cleanHomeserver(v.homeserver));
   const bot = await MX.whoami(base, token);
   sessions.set(me.id, { base, token, bot, at: Date.now(), snap: null });
   if (sessions.size > 50) sessions.delete(sessions.keys().next().value);
-  return view(me);
+  return view(me, v.into ? String(v.into) : null);
 }
 function dropBot(me) { sessions.delete(me.id); return view(me); }
 
@@ -183,8 +187,7 @@ function emojisOf(room) {
 
 // ---------------------------------------------------------------- the picker (same shapes as Nookara's import picker)
 async function guilds(me, fresh) {
-  C.assertMayCreate(me);
-  const s = need(me);
+  const s = need(me); // (a bot of one's own got past mayImport in setBot; the homeserver's is its admins')
   const rooms = await snapshot(s, fresh).catch(fail);
   const all = [...rooms.values()];
   const out = all.filter(isSpace).sort((a, b) => nameOf(a).localeCompare(nameOf(b))).slice(0, 50).map(r => ({ id: r.id, name: nameOf(r), icon: null, rooms: r.children.size }));
@@ -193,8 +196,7 @@ async function guilds(me, fresh) {
   return { bot: s.bot, guilds: out };
 }
 async function preview(me, gid) {
-  C.assertMayCreate(me);
-  const s = need(me);
+  const s = need(me); // (a bot of one's own got past mayImport in setBot; the homeserver's is its admins')
   const g = await gather(s, String(gid), true).catch(fail);
   return {
     platform: 'matrix', guild: { id: g.guild.id, name: g.guild.name, description: g.guild.topic, icon: null, has_icon: !!g.guild.avatar, banner: null },
@@ -213,7 +215,8 @@ function fail(e) {
 // ---------------------------------------------------------------- the import: an export zip (compat EXPORT_FORMAT), fed to the normal importer
 const running = new Set();
 async function run(me, body) {
-  C.assertMayCreate(me);
+  const into = body.into ? String(body.into) : null;
+  mayImport(me, into);
   const s = need(me);
   const want = new Set(Array.isArray(body.channels) && body.channels.length <= 300 ? body.channels.map(String).filter(x => ROOM_ID.test(x)) : []);
   if (!want.size) throw err('pick_a_channel');
@@ -237,7 +240,7 @@ async function run(me, body) {
     let icon = null;
     if (body.icon !== false && g.guild.avatar) {
       try {
-        const buf = await MX.media(g.guild.avatar, { thumb: true, size: 256, maxBytes: 4 << 20, ...auth(s) });
+        const buf = await MX.media(g.guild.avatar, { thumb: true, size: 256, maxBytes: 4 << 20, ...authOf(s) });
         const sn = uploads.sniff(buf);
         if (sn && ['image', 'gif'].includes(sn.type)) { icon = `files/icon.${sn.ext}`; files[icon] = new Uint8Array(buf); }
       } catch { /* no picture then */ }
@@ -246,7 +249,7 @@ async function run(me, body) {
     if (body.emojis !== false) {
       for (const e of g.emojis.slice(0, C.LIMITS.emojis)) {
         try {
-          const buf = await MX.media(e.url, { maxBytes: 2 << 20, ...auth(s) });
+          const buf = await MX.media(e.url, { maxBytes: 2 << 20, ...authOf(s) });
           const sn = uploads.sniff(buf);
           if (!sn || !['image', 'gif'].includes(sn.type)) continue;
           const eid = `e${crypto.randomBytes(5).toString('hex')}`, file = `files/emojis/${eid}.${sn.ext}`;
@@ -263,7 +266,7 @@ async function run(me, body) {
     files['community.json'] = strToU8(JSON.stringify(community));
     files['members.jsonl'] = strToU8('');
     files['manifest.json'] = strToU8(JSON.stringify({ format: EXPORT_FORMAT, source: normalizeOrigin(config.publicUrl()), source_kind: 'matrix-import', exported_at: Date.now(), community: `matrix_${g.guild.id}` }));
-    const c = require('../export').importCommunity(me, Buffer.from(zipSync(files, { level: 6 })));
+    const c = exp().importCommunity(me, Buffer.from(zipSync(files, { level: 6 })), undefined, into ? { into: exp().importTarget(me, into) } : {});
     let bridged = 0;
     if (body.bridge && canBridge()) bridged = await bridgeRooms(me, s, c, picked).catch(e => { console.error('[import] matrix bridge', e.message); return 0; });
     sessions.delete(me.id);
@@ -273,8 +276,13 @@ async function run(me, body) {
 // "bridge it": the import's bot becomes the bridge's bot, and each imported text room is linked to its new channel
 async function bridgeRooms(me, s, c, picked) {
   const B = require('./bridge');
-  if (!s.saved) await MX.saveSettings({ homeserver: s.base, token: s.token });
-  await B.link(me, c.sid, 'matrix', 'rooms', false);
+  // a bot someone brought: the homeserver's when it has none and an admin brought it, else this server's own
+  if (!s.saved) {
+    if (auth.isAdmin(me) && !MX.configured()) await MX.saveSettings({ homeserver: s.base, token: s.token });
+    else await MX.saveServer(c.id, { homeserver: s.base, token: s.token }, me.principal);
+  }
+  const bot = MX.botFor(c.id);
+  if (!db.get('SELECT 1 FROM bridge_guilds WHERE community_id = ? AND platform = ?', c.id, 'matrix')) await B.link(me, c.sid, 'matrix', 'rooms', false);
   const b = db.get('SELECT id FROM bridge_guilds WHERE community_id = ? AND platform = ?', c.id, 'matrix');
   const rows = db.all('SELECT id, position FROM channels WHERE community_id = ?', c.id);
   let n = 0;
@@ -284,8 +292,8 @@ async function bridgeRooms(me, s, c, picked) {
     if (!x.joined) { // a room of the space the bot may walk into (public, or open to the space's members)
       if (x.private) continue;
       try {
-        await MX.api('POST', `${V3}/join/${enc(x.id)}${x.via.length ? `?${x.via.map(v => `server_name=${enc(v)}`).join('&')}` : ''}`, {});
-        if ((await MX.roomOf(x.id, true)).encrypted) continue;
+        await MX.api('POST', `${V3}/join/${enc(x.id)}${x.via.length ? `?${x.via.map(v => `server_name=${enc(v)}`).join('&')}` : ''}`, {}, { bot });
+        if ((await MX.roomOf(x.id, true, bot)).encrypted) continue;
       } catch { continue; }
     }
     db.run('INSERT OR IGNORE INTO bridge_channels (channel_id, bridge_id, ext_channel_id, ext_name) VALUES (?, ?, ?, ?)', ch.id, b.id, x.id, clean(x.name, 100));

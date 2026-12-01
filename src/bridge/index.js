@@ -31,15 +31,15 @@ function register(real) {
   const app = {};
   for (const m of ['get', 'post', 'put', 'patch', 'delete']) app[m] = (p, o, f) => (typeof o === 'function' ? real[m](p, gated(o)) : real[m](p, o, gated(f)));
 
-  // ---- a Matrix space as this instance's community (PROTOCOL §16.6): instance admins, only while there is no community.
+  // ---- a Matrix space as a new server, or into one (PROTOCOL §16.6): anyone who may create a server (into: its owner / admins).
   // Not behind the bridges plan: copying a space is not a bridge (only its "bridge it" switch is)
   const imp = require('./matrix-import');
-  real.get(v1('/import/matrix'), { admin: true }, req => imp.view(req.user));
-  real.put(v1('/import/matrix/bot'), { admin: true }, req => imp.setBot(req.user, req.body || {}));
-  real.delete(v1('/import/matrix/bot'), { admin: true }, req => imp.dropBot(req.user));
-  real.get(v1('/import/matrix/guilds'), { admin: true }, req => imp.guilds(req.user, req.query.fresh === '1'));
-  real.get(v1('/import/matrix/guilds/:gid'), { admin: true }, req => imp.preview(req.user, req.params.gid));
-  real.post(v1('/import/matrix'), { admin: true }, req => imp.run(req.user, req.body || {}));
+  real.get(v1('/import/matrix'), req => imp.view(req.user, req.query.into || null));
+  real.put(v1('/import/matrix/bot'), req => imp.setBot(req.user, req.body || {}));
+  real.delete(v1('/import/matrix/bot'), req => imp.dropBot(req.user));
+  real.get(v1('/import/matrix/guilds'), req => imp.guilds(req.user, req.query.fresh === '1'));
+  real.get(v1('/import/matrix/guilds/:gid'), req => imp.preview(req.user, req.params.gid));
+  real.post(v1('/import/matrix'), req => imp.run(req.user, req.body || {}));
 
   // ---- instance settings: the owner's bot tokens (admins; tokens are write-only) ----
   app.get(v1('/bridge/settings'), { admin: true }, () => ({ bridges: bridge.settingsView() }));

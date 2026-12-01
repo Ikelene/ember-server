@@ -139,8 +139,17 @@ const codeFree = code => !db.get('SELECT 1 FROM invites WHERE code = ?', code) &
 // opts: trusted (a restore or an admin's import: nothing is asked), slug, inviteCode (the main code to keep, else the export's),
 // bridges (links to make, else the export's; only for a trusted import), report (an object filled with what was kept or not:
 // { invite_code: { from, to }, invites: [{ from, to }], bridges: [{ platform, guild_id, linked, why? }] })
+// a server whose channels an import may replace: its owner, or someone with Administrator there
+function importTarget(me, sid) {
+  const { c, snap } = C.memberCommunity(sid, me);
+  if (c.owner_id !== me.id && !snap.can(me.id, require('./perms').P.ADMIN)) throw err('not_allowed', 403);
+  return c;
+}
+// opts.into: an existing server (its manager checked by the caller) whose channels are replaced by the import's; its name,
+// settings, members and invites stay, the import's roles and emojis are added next to its own
 function importCommunity(me, buffer, parsed, opts = {}) {
-  if (!opts.trusted) C.assertMayCreate(me);
+  const into = opts.into || null;
+  if (!opts.trusted && !into) C.assertMayCreate(me);
   const { entries, manifest, cj } = parsed || readExport(buffer);
   const sameInstance = normalizeOrigin(manifest.source) === origin();
   const nookara = config.mode() === 'nookara';
@@ -173,24 +182,34 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     // the address it had (a backup's server, else the export's own slug) when nobody here has it; otherwise one from the name
     const want = [opts.slug, cj.slug].find(s => typeof s === 'string' && require('./slug').valid(s) && !db.get('SELECT 1 FROM communities WHERE slug = ?', s));
     const slug = want || undefined;
-    const c = C.createCommunity(me, { name: cj.name, description: cj.description, slug, join_policy: ['open', 'request', 'allowlist', 'invite'].includes(st.join_policy) ? st.join_policy : 'request' }, { empty: true, trusted: opts.trusted });
+    let c;
+    if (into) {
+      c = into;
+      db.run('DELETE FROM channels WHERE community_id = ?', c.id);
+      db.run('DELETE FROM perm_overwrites WHERE community_id = ? AND channel_id IS NULL', c.id); // (its categories go too)
+    } else c = C.createCommunity(me, { name: cj.name, description: cj.description, slug, join_policy: ['open', 'request', 'allowlist', 'invite'].includes(st.join_policy) ? st.join_policy : 'request' }, { empty: true, trusted: opts.trusted });
+    if (into) { const icon = !c.icon_url && mapUrl(cj.icon, 'chat'); if (icon) db.run('UPDATE communities SET icon_url = ? WHERE id = ?', icon, c.id); } else {
     const set = { allow_uploads: st.allow_uploads === false ? 0 : 1, upload_max_mb: Number.isInteger(st.upload_max_mb) && st.upload_max_mb >= 1 && st.upload_max_mb <= 500 ? st.upload_max_mb : 25 };
     // (allow_signing / require_signing in older exports are ignored: signing is always optional)
     set.icon_url = mapUrl(cj.icon, 'chat'); set.banner_url = mapUrl(cj.banner, 'chat');
     db.run(`UPDATE communities SET ${Object.keys(set).map(k => k + ' = ?').join(', ')} WHERE id = ?`, ...Object.values(set), c.id);
+    }
 
     // roles (old rid -> new row)
     const roleMap = new Map();
     const everyoneNew = db.get('SELECT * FROM roles WHERE community_id = ? AND is_default = 1', c.id);
-    const roleList = cj.roles.filter(r => r && typeof r.rid === 'string').slice(0, C.LIMITS.roles);
+    const had = into ? db.all('SELECT * FROM roles WHERE community_id = ?', c.id) : [];
+    const roleList = cj.roles.filter(r => r && typeof r.rid === 'string').slice(0, Math.max(1, C.LIMITS.roles - had.length + (into ? 1 : 0)));
     const v2 = cj.perm_version === 2, bitsOf = r => (v2 ? Number(r.permissions) || 0 : upgradeRole(r.permissions, !!r.is_default)) & ALL_PERMS;
-    for (const r of roleList.filter(x => x.is_default)) { db.run('UPDATE roles SET permissions = ?, upload_max_mb = ? WHERE id = ?', bitsOf(r), validRoleUpload(r.upload_max_mb), everyoneNew.id); roleMap.set(r.rid, everyoneNew); }
-    let pos = 1;
+    for (const r of roleList.filter(x => x.is_default)) { if (into) { roleMap.set(r.rid, everyoneNew); continue; } db.run('UPDATE roles SET permissions = ?, upload_max_mb = ? WHERE id = ?', bitsOf(r), validRoleUpload(r.upload_max_mb), everyoneNew.id); roleMap.set(r.rid, everyoneNew); }
+    let pos = Math.max(0, ...had.map(r => r.position || 0)) + 1;
     for (const r of roleList.filter(x => !x.is_default).sort((a, b) => (a.position || 0) - (b.position || 0))) {
+      const same = had.find(h => !h.is_default && h.name.toLowerCase() === String(r.name || '').toLowerCase()); // (an Admin role it already has)
+      if (same) { roleMap.set(r.rid, same); continue; }
       roleMap.set(r.rid, C.insertRole(c.id, { name: clean(r.name, 40) || 'role', color: /^#[0-9a-f]{6}$/i.test(r.color || '') ? r.color : null, position: pos++, permissions: bitsOf(r), hoist: r.hoist, mentionable: r.mentionable, upload_max_mb: validRoleUpload(r.upload_max_mb) }));
     }
     // Server settings (joining, message rules, AutoMod, audit log, uploads), with role ids moved to the new roles
-    if (st.rules) db.run('UPDATE communities SET settings = ? WHERE id = ?', JSON.stringify(require('./settings').imported(st.rules, rid => roleMap.get(rid)?.rid)), c.id);
+    if (st.rules && !into) db.run('UPDATE communities SET settings = ? WHERE id = ?', JSON.stringify(require('./settings').imported(st.rules, rid => roleMap.get(rid)?.rid)), c.id);
     // channels + overwrites (member ones once the members are in)
     const chMap = new Map(), overwritesLater = [];
     if (v2 && cj.category_overwrites && typeof cj.category_overwrites === 'object') for (const [name, l] of Object.entries(cj.category_overwrites)) for (const o of Array.isArray(l) ? l.slice(0, 200) : []) overwritesLater.push({ category: clean(name, 40), o });
@@ -228,7 +247,8 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     if (!chMap.size) { const row = C.insertChannel(c.id, { name: 'general', category: cats[0], type: 'text' }, 0); chMap.set('_', row); }
     // emojis: fresh IDs also need to be remapped in custom reaction tokens.
     const emojiMap = new Map();
-    for (const e of (Array.isArray(cj.emojis) ? cj.emojis : []).slice(0, C.LIMITS.emojis)) {
+    const emojiRoom = C.LIMITS.emojis - (into ? db.get('SELECT COUNT(*) AS n FROM emojis WHERE community_id = ?', c.id).n : 0);
+    for (const e of (Array.isArray(cj.emojis) ? cj.emojis : []).slice(0, Math.max(0, emojiRoom))) {
       const data = e && typeof e.file === 'string' ? entries[e.file] : null;
       if (!data) continue;
       try {
@@ -241,7 +261,8 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     }
     // stickers: fresh IDs too, messages that used one point at the new id
     const stickerMap = new Map();
-    for (const s of (Array.isArray(cj.stickers) ? cj.stickers : []).slice(0, C.LIMITS.stickers)) {
+    const stickerRoom = C.LIMITS.stickers - (into ? db.get('SELECT COUNT(*) AS n FROM stickers WHERE community_id = ?', c.id).n : 0);
+    for (const s of (Array.isArray(cj.stickers) ? cj.stickers : []).slice(0, Math.max(0, stickerRoom))) {
       const data = s && typeof s.file === 'string' ? entries[s.file] : null;
       if (!data) continue;
       try {
@@ -255,14 +276,14 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     // invites: the same codes and limits, so old links keep working; a code someone here already has gets a fresh one
     const report = opts.report || {};
     report.invites = [];
-    for (const inv of (Array.isArray(cj.invites) ? cj.invites : []).slice(0, 50)) {
+    for (const inv of (!into && Array.isArray(cj.invites) ? cj.invites : []).slice(0, 50)) {
       if (inv?.expires_at && inv.expires_at <= now()) continue;
       const want = typeof inv?.code === 'string' && CODE_RE.test(inv.code) ? inv.code : null, code = want && codeFree(want) ? want : randHex(4);
       if (want && code !== want) report.invites.push({ from: want, to: code });
       db.run('INSERT INTO invites (code, community_id, created_by, created_at, expires_at, max_uses) VALUES (?, ?, ?, ?, ?, ?)', code, c.id, me.id, now(), inv?.expires_at || null, Number.isInteger(inv?.max_uses) ? inv.max_uses : null);
     }
     // the server's own permanent code
-    const mainWant = [opts.inviteCode, cj.invite_code].find(x => typeof x === 'string' && CODE_RE.test(x));
+    const mainWant = !into && [opts.inviteCode, cj.invite_code].find(x => typeof x === 'string' && CODE_RE.test(x));
     if (mainWant) {
       if (codeFree(mainWant)) db.run('UPDATE communities SET invite_code = ? WHERE id = ?', mainWant, c.id);
       report.invite_code = { from: mainWant, to: db.get('SELECT invite_code FROM communities WHERE id = ?', c.id).invite_code };
@@ -389,6 +410,7 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     setImmediate(() => { const fresh = db.get('SELECT * FROM communities WHERE id = ?', c.id); if (!fresh) return; const snap = C.snapOf(fresh); for (const uid of toAnnounce) require('./gateway').pushToUser(uid, { type: 'chat_server_added', server: C.serverView(fresh, snap, auth.userById(uid)) }); });
     return db.get('SELECT * FROM communities WHERE id = ?', c.id);
   });
+  if (into) C.channelsChanged(result);
   require('./bridge/cloudlink').channelsChanged(); // imported CloudLink bridge channels connect now
   const check = require('./moved-signatures').verifyAll(sigJobs).catch(e => { console.error('[import] signature check failed:', e.message); return null; });
   if (opts.report) opts.report.signatureCheck = check;
@@ -417,4 +439,4 @@ function exportForBackup() {
   return db.all("SELECT * FROM communities WHERE kind = 'server' ORDER BY id").map(c => ({ sid: c.sid, slug: c.slug, name: c.name, zip: exportCommunity(c.sid, auth.userById(c.owner_id)) }));
 }
 
-module.exports = { readExport, exportCommunity, importCommunity, importOnBoot, exportForBackup, FORMAT };
+module.exports = { readExport, exportCommunity, importCommunity, importTarget, importOnBoot, exportForBackup, FORMAT };

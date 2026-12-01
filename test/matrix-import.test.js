@@ -178,3 +178,18 @@ test('a second import makes a second server', async () => {
   assert.equal(list.find(s => s.sid === r.body.sid).role, 'owner');
   assert.equal(new Set(list.map(s => s.slug)).size, list.length);
 });
+
+test('an import into a server replaces its channels; its name, roles and members stay', async () => {
+  const d = (await alice.a.post('/api/v1/servers', { name: 'Old place', join_policy: 'open' })).body;
+  const sid = d.server.sid;
+  await alice.a.post(`/api/v1/servers/${sid}/channels`, { name: 'old-stuff' });
+  await alice.a.post(`/api/v1/servers/${sid}/roles`, { name: 'Admin' });
+  assert.ok((await bob.a.post('/api/v1/import/matrix', { guild_id: SPACE, channels: ['!gen:fake.test'], into: sid })).status >= 400); // (not his)
+  const r = await alice.a.post('/api/v1/import/matrix', { guild_id: SPACE, channels: ['!gen:fake.test', '!news:fake.test'], roles: ['admin', 'mod'], into: sid });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.sid, sid);
+  const after = (await alice.a.get(`/api/v1/servers/${sid}`)).body;
+  assert.equal(after.server.name, 'Old place');
+  assert.deepEqual(after.channels.map(c => c.name).sort(), ['general-chat', 'news']);
+  assert.deepEqual(after.roles.filter(x => !x.is_default).map(x => x.name).sort(), ['Admin', 'Moderator']); // (its own Admin reused)
+});

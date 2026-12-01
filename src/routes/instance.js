@@ -182,7 +182,7 @@ function register(app, { restart }) {
     if (!rc.registered()) throw err('not_registered', 409);
     return { attestation: rc.ownerAttestation(owner.nookara_id), instance_id: rc.identity().instance_id };
   });
-  for (const p of ['/api/v1/import/nookara', LEGACY_ROUTES.importNookara]) app.post(p, req => require('../relay/import').importFromNookara(req.user, req.body?.ticket));
+  for (const p of ['/api/v1/import/nookara', LEGACY_ROUTES.importNookara]) app.post(p, req => require('../relay/import').importFromNookara(req.user, req.body?.ticket, req.body?.into ? String(req.body.into) : null));
   app.post('/api/v1/instance/restart', { admin: true }, (req, res) => {
     log(`[instance] restart requested by ${req.user.principal}`);
     res.writeHead(202, { 'Content-Type': 'application/json' });
