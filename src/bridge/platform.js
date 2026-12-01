@@ -5,6 +5,8 @@
 // invalid session) to receive MESSAGE_CREATE / UPDATE / DELETE / DELETE_BULK. Fluxer's API is Discord's.
 const { env } = require('../compat');
 const WebSocket = require('ws');
+const http = require('http');
+const https = require('https');
 const store = require('./store');
 const { err, log } = require('../util');
 
@@ -25,6 +27,9 @@ const DEFAULTS = {
   fluxer: {
     name: 'Fluxer', api: null, cdn: 'https://fluxerusercontent.com', gateway: null, version: 1, intents: null,
     discovery: 'https://fluxer.app/.well-known/fluxer',
+    // Fluxer answers "403 blocked" to some hosting IPv6 ranges (OVH's, so chat.nookara.cc): talk to it over IPv4.
+    // EMBER_FLUXER_IPV4=0 turns this off (an IPv6-only host).
+    ipv4: true,
     invite: id => `https://web.fluxer.app/oauth2/authorize?client_id=${id}&scope=bot&permissions=${BOT_PERMS}`,
     jump: (g, c, m) => `https://web.fluxer.app/channels/${g}/${c}/${m}`,
     media: /^https:\/\/([a-z0-9-]+\.)*(fluxerusercontent\.com|fluxer\.app|fluxerstatic\.com)\//i,
@@ -44,7 +49,41 @@ function platform(p) {
   return x;
 }
 
-// Fluxer publishes its endpoints at a well-known URL (cached for an hour)
+// fetch for a platform: plain fetch, or for one marked ipv4 an IPv4-only request answered as a Response
+// (redirects followed unless redirect: 'error', at most 5)
+const V4ENV = { fluxer: 'FLUXER_IPV4' };
+const useV4 = p => !!P[p]?.ipv4 && !(V4ENV[p] && env(V4ENV[p]) === '0');
+async function pfetch(p, url, opts = {}) {
+  if (!useV4(p)) return fetch(url, opts);
+  let u = new URL(String(url)), method = (opts.method || 'GET').toUpperCase(), body = opts.body == null ? null : String(opts.body);
+  for (let hops = 0; hops <= 5; hops++) {
+    const res = await v4request(u, method, opts.headers || {}, body, opts.signal);
+    if (res.status >= 300 && res.status < 400 && res.headers.location) {
+      if (opts.redirect === 'error') throw new Error(`${p} redirected (${res.status})`);
+      u = new URL(res.headers.location, u);
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) { method = 'GET'; body = null; }
+      continue;
+    }
+    const nobody = res.status === 204 || res.status === 304 || method === 'HEAD';
+    const h = new Headers(); for (const [k, v] of Object.entries(res.headers)) for (const x of [].concat(v)) h.append(k, x);
+    return new Response(nobody ? null : res.body, { status: res.status, statusText: res.statusText, headers: h });
+  }
+  throw new Error(`${p} too many redirects`);
+}
+function v4request(u, method, headers, body, signal) {
+  return new Promise((resolve, reject) => {
+    const req = (u.protocol === 'http:' ? http : https).request(u, { method, headers, family: 4, signal }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, statusText: res.statusMessage || '', headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(body ?? undefined);
+  });
+}
+
+// Fluxer publishes its endpoints at a well-known URL (cached for an hour; when it can't be read, the last answer is used)
 const disc = {};
 async function endpoints(p) {
   const x = platform(p);
@@ -52,9 +91,15 @@ async function endpoints(p) {
   if (!x.discovery) return { api: x.api, gateway: x.gateway };
   const hit = disc[p];
   if (hit && Date.now() - hit.at < 3600e3) return hit.v;
-  const r = await fetch(x.discovery, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
-  if (!r.ok) throw Object.assign(new Error(`${p} discovery -> ${r.status}`), { status: r.status });
-  const d = await r.json();
+  let d;
+  try {
+    const r = await pfetch(p, x.discovery, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw Object.assign(new Error(`${p} discovery -> ${r.status}`), { status: r.status });
+    d = await r.json();
+  } catch (e) {
+    if (hit) { log(`[bridge] ${e.message}; using the endpoints from before`); hit.at = Date.now() - 3300e3; return hit.v; } // (try again in 5 min)
+    throw e;
+  }
   const v = { api: x.api || String(d.endpoints?.api_public || d.endpoints?.api || d.endpoints?.api_client || '').replace(/\/$/, ''), gateway: x.gateway || d.endpoints?.gateway || null };
   if (!v.api) throw new Error(`${p} discovery has no api endpoint`);
   disc[p] = { at: Date.now(), v };
@@ -66,7 +111,7 @@ async function rest(p, method, route, body, { auth = true, token } = {}) {
   const { api } = await endpoints(p);
   const tok = token ?? tokenOf(p);
   for (let i = 0; i < 5; i++) {
-    const r = await fetch(api + route, {
+    const r = await pfetch(p, api + route, {
       method,
       headers: { 'User-Agent': UA, ...(auth ? { Authorization: `Bot ${tok}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -116,7 +161,7 @@ class GatewayClient {
     const u = new URL(String(base));
     u.searchParams.set('v', String(x.version));
     u.searchParams.set('encoding', 'json');
-    const ws = new WebSocket(u.href, { maxPayload: 16 * 1024 * 1024, handshakeTimeout: 15000, headers: { 'User-Agent': UA } });
+    const ws = new WebSocket(u.href, { maxPayload: 16 * 1024 * 1024, handshakeTimeout: 15000, headers: { 'User-Agent': UA }, ...(useV4(this.p) ? { family: 4 } : {}) });
     this.ws = ws;
     ws.on('message', raw => { let m; try { m = JSON.parse(String(raw)); } catch { return; } this.onFrame(ws, m); });
     ws.on('error', e => { this.lastError = e.message; });
@@ -198,4 +243,4 @@ const _test = {
   reset() { P = structuredCloneish(DEFAULTS); for (const k of Object.keys(disc)) delete disc[k]; },
 };
 
-module.exports = { IDS, platform, tokenOf, tokenSource, rest, endpoints, gatewayUrl, GatewayClient, UA, BOT_PERMS, INTENTS, _test };
+module.exports = { IDS, platform, tokenOf, tokenSource, rest, endpoints, pfetch, useV4, gatewayUrl, GatewayClient, UA, BOT_PERMS, INTENTS, _test };
