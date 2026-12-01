@@ -66,10 +66,18 @@ function fakeServer() {
         const room = ROOMS[m[1]];
         if (!room || !joined.has(m[1])) return json(403, { errcode: 'M_FORBIDDEN' });
         if (m[2] === 'm.room.name') return room.name ? json(200, { name: room.name }) : json(404, { errcode: 'M_NOT_FOUND' });
+        if (m[2] === 'm.room.create') return json(200, room.space ? { type: 'm.space' } : {});
         if (m[2] === 'm.room.encryption') return room.encrypted ? json(200, { algorithm: 'm.megolm.v1.aes-sha2' }) : json(404, { errcode: 'M_NOT_FOUND' });
         if (m[2] === 'm.room.member') return MEMBERS[m[3]] ? json(200, { membership: 'join', ...MEMBERS[m[3]] }) : json(404, { errcode: 'M_NOT_FOUND' });
         return json(404, { errcode: 'M_NOT_FOUND' });
       }
+      m = /^\/_matrix\/client\/v1\/rooms\/([^/]+)\/hierarchy$/.exec(c);
+      if (m) {
+        const kids = Object.entries(ROOMS).filter(([, r]) => r.parent === m[1]);
+        return json(200, { rooms: [{ room_id: m[1], join_rule: 'invite', children_state: kids.map(([id]) => ({ type: 'm.space.child', state_key: id, content: { via: ['fake.test'] } })) }, ...kids.map(([id, r]) => ({ room_id: id, join_rule: r.rule || 'public' }))] });
+      }
+      m = /^\/join\/([^/]+)$/.exec(v3);
+      if (m && req.method === 'POST') { joined.add(m[1]); return json(200, { room_id: m[1] }); }
       m = /^\/rooms\/([^/]+)\/join$/.exec(v3);
       if (m && req.method === 'POST') { joined.add(m[1]); return json(200, { room_id: m[1] }); }
       m = /^\/rooms\/([^/]+)\/send\/m\.room\.message\/([^/]+)$/.exec(v3);
@@ -200,6 +208,20 @@ test('the bot joins a room it is invited to, and the room can then be linked', a
   await until(() => calls.find(c => c.method === 'POST' && c.path === '/_matrix/client/v3/rooms/!new:fake.test/join'));
   const st = await until(async () => { const r = await alice.a.put(`/api/v1/bridge/servers/${sid}/channels/${other}`, { platform: 'matrix', ext_channel_id: '!new:fake.test' }); return r.status === 200 ? r : null; });
   assert.ok(st.body.bridges.find(x => x.platform === 'matrix').links.some(l => l.cid === other && l.ext_name === 'Off Topic'));
+});
+
+test('invited into a space, the bot joins the rooms in it that are open to it, and rooms added later', async () => {
+  Object.assign(ROOMS, {
+    '!space:fake.test': { name: 'Den', space: true }, '!pub:fake.test': { name: 'lobby', parent: '!space:fake.test' },
+    '!mem:fake.test': { name: 'members', parent: '!space:fake.test', rule: 'restricted' }, '!inv:fake.test': { name: 'staff', parent: '!space:fake.test', rule: 'invite' },
+  });
+  push({ invite: { '!space:fake.test': { invite_state: { events: [] } } } });
+  await until(() => joined.has('!pub:fake.test') && joined.has('!mem:fake.test'));
+  assert.ok(calls.some(c => c.path === '/_matrix/client/v3/join/!pub:fake.test'));
+  assert.ok(!joined.has('!inv:fake.test')); // invite-only: waits for its own invite
+  ROOMS['!late:fake.test'] = { name: 'late', parent: '!space:fake.test' };
+  timeline('!space:fake.test', { type: 'm.space.child', state_key: '!late:fake.test', event_id: '$child', sender: '@zed:other.test', content: { via: ['fake.test'] } });
+  await until(() => joined.has('!late:fake.test'));
 });
 
 let inboundId;

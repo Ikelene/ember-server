@@ -4,7 +4,8 @@
 //   Matrix -> here: the bot long-polls /sync; messages in linked rooms are posted with messages.postBridged as the person
 //                   (display name + picture), tagged "matrix"
 //   here -> Matrix: the bot posts "<name>: <text>" (Matrix has no webhooks: a bot can only speak as itself)
-// Rooms: the bot accepts every invite; a channel is linked to one of the rooms it is in. Encrypted rooms can't be linked
+// Rooms: the bot accepts every invite; invited into a space, it also joins the rooms in it that are open to it (public, or to
+// the space's members), and rooms added to the space later. A channel is linked to one of the rooms it is in. Encrypted rooms can't be linked
 // (the bot holds no keys). Loop prevention: the bot's own events are never taken back in. Edits, deletes and replies are
 // mirrored through the same bridge_msgs id map the Discord / Fluxer bridge uses.
 // The homeserver address is typed by an admin: only public addresses are ever connected to (checked on every connection).
@@ -72,6 +73,7 @@ class Bot {
     this.roomList = null; // { at, v: [info] }
     this.typingNow = new Map(); // room id -> Set of user ids
     this.typedOut = new Map(); // room id -> when
+    this.walking = new Set(); // spaces whose rooms are being joined right now
   }
 }
 const bots = new Map(); // key -> Bot
@@ -451,13 +453,50 @@ function typingOut(link, on = true) {
   api('PUT', `${V3}/rooms/${enc(room)}/typing/${enc(bot.id)}`, on ? { typing: true, timeout: 8000 } : { typing: false }, { bot }).catch(() => {});
 }
 
+// ---------------------------------------------------------------- spaces: the rooms in one the bot was let into
+const OPEN = ['public', 'restricted', 'knock_restricted']; // (restricted: open to the space's members, which the bot now is)
+const isSpace = async (bot, roomId) => (await state(bot, roomId, 'm.room.create').catch(() => null))?.type === 'm.space';
+const joinVia = (bot, roomId, via = []) => {
+  const q = via.filter(v => typeof v === 'string' && /^[A-Za-z0-9.:[\]-]{1,255}$/.test(v)).slice(0, 3).map(v => `server_name=${enc(v)}`).join('&');
+  return api('POST', `${V3}/join/${enc(roomId)}${q ? `?${q}` : ''}`, {}, { bot }).then(() => { bot.roomList = null; log(`[bridge] matrix joined ${roomId}`); return true; }, e => { log(`[bridge] matrix could not join ${roomId}: ${e.message}`); return false; });
+};
+// joins every room (and space inside it) of a space the bot is in that it may walk into; invite-only rooms wait for an invite
+async function joinSpace(bot, spaceId) {
+  if (bot.walking.has(spaceId)) return;
+  bot.walking.add(spaceId);
+  try {
+    const joined = new Set((await api('GET', `${V3}/joined_rooms`, undefined, { bot })).joined_rooms || []);
+    const found = [], via = new Map();
+    let from = null;
+    for (let page = 0; page < 5; page++) {
+      const h = await api('GET', `/_matrix/client/v1/rooms/${enc(spaceId)}/hierarchy?limit=100&max_depth=3${from ? `&from=${enc(from)}` : ''}`, undefined, { bot });
+      for (const r of h.rooms || []) {
+        if (typeof r?.room_id === 'string') found.push(r);
+        for (const ev of r?.children_state || []) if (typeof ev?.state_key === 'string' && Array.isArray(ev.content?.via)) via.set(ev.state_key, ev.content.via);
+      }
+      from = typeof h.next_batch === 'string' ? h.next_batch : null;
+      if (!from) break;
+    }
+    for (const r of found.slice(0, 200)) {
+      if (r.room_id === spaceId || joined.has(r.room_id) || !OPEN.includes(r.join_rule || 'public')) continue;
+      if (await joinVia(bot, r.room_id, via.get(r.room_id) || [])) joined.add(r.room_id);
+    }
+  } catch (e) { log(`[bridge] matrix could not read the space ${spaceId}: ${e.message}`); } finally { bot.walking.delete(spaceId); }
+}
+// on start: the spaces the bot is already in (rooms added while it was away)
+async function joinSpaces(bot) {
+  let ids = [];
+  try { ids = ((await api('GET', `${V3}/joined_rooms`, undefined, { bot })).joined_rooms || []).filter(x => typeof x === 'string').slice(0, 300); } catch { return; }
+  for (const id of ids) if (bot.client && !bot.client.stopped && await isSpace(bot, id)) await joinSpace(bot, id);
+}
+
 // ---------------------------------------------------------------- the sync loop
 const filterOf = limit => JSON.stringify({
   presence: { types: ['m.presence'] }, account_data: { types: [] }, // (presence: bridged members, members.js)
   room: {
     account_data: { types: [] }, ephemeral: { types: ['m.typing'] },
     state: { types: ['m.room.member'], lazy_load_members: true },
-    timeline: { types: ['m.room.message', 'm.sticker', 'm.room.redaction', 'm.room.member', 'm.room.name', 'm.room.canonical_alias', 'm.room.encryption'], limit, lazy_load_members: true },
+    timeline: { types: ['m.room.message', 'm.sticker', 'm.room.redaction', 'm.room.member', 'm.room.name', 'm.room.canonical_alias', 'm.room.encryption', 'm.space.child'], limit, lazy_load_members: true },
   },
 });
 const FILTER = filterOf(50), FIRST_FILTER = filterOf(1); // (the first sync only wants its place in the stream)
@@ -476,6 +515,7 @@ class SyncClient {
         const r = await api('GET', `${V3}/sync?${q}`, undefined, { bot, timeout: 60000, signal: this.ctl.signal, maxBytes: 48 << 20 });
         if (this.stopped) return;
         if (this.state !== 'ready') log(`[bridge] matrix sync ready as ${bot.id}`);
+        if (!this.swept) { this.swept = true; joinSpaces(bot).catch(() => {}); }
         this.state = 'ready'; this.error = null; this.attempts = 0;
         await onSync(r, !since, bot);
         if (!this.stopped && typeof r.next_batch === 'string') bot.since = r.next_batch;
@@ -492,8 +532,9 @@ class SyncClient {
 }
 async function onSync(r, first, bot = null) {
   bot = botFor(bot);
-  for (const roomId of Object.keys(r?.rooms?.invite || {})) { // invited: join (an admin then picks the room in the bridge settings)
-    await api('POST', `${V3}/rooms/${enc(roomId)}/join`, {}, { bot }).then(() => { bot.roomList = null; log(`[bridge] matrix joined ${roomId}`); }, e => log(`[bridge] matrix could not join ${roomId}: ${e.message}`));
+  for (const roomId of Object.keys(r?.rooms?.invite || {})) { // invited: join (an admin then picks the room in the bridge settings); a space brings its rooms
+    const ok = await api('POST', `${V3}/rooms/${enc(roomId)}/join`, {}, { bot }).then(() => { bot.roomList = null; log(`[bridge] matrix joined ${roomId}`); return true; }, e => { log(`[bridge] matrix could not join ${roomId}: ${e.message}`); return false; });
+    if (ok && await isSpace(bot, roomId)) joinSpace(bot, roomId).catch(() => {});
   }
   for (const roomId of Object.keys(r?.rooms?.leave || {})) { bot.roomInfo.delete(roomId); bot.roomList = null; }
   for (const ev of r?.presence?.events || []) if (ev?.type === 'm.presence') MB().matrixPresence(bot, ev);
@@ -501,6 +542,7 @@ async function onSync(r, first, bot = null) {
     for (const ev of room?.state?.events || []) if (ev?.type === 'm.room.member') { noteMember(bot, roomId, ev); if (!first) MB().matrixMember(bot, roomId, ev); }
     if (!first) for (const ev of room?.timeline?.events || []) if (ev?.type === 'm.room.member') MB().matrixMember(bot, roomId, ev);
     if (!first) for (const ev of room?.ephemeral?.events || []) if (ev?.type === 'm.typing') typingIn(roomId, ev.content?.user_ids, bot).catch(e => console.error('[bridge] matrix typing', e.message));
+    if (!first && (room?.timeline?.events || []).some(ev => ev?.type === 'm.space.child' && Array.isArray(ev.content?.via) && ev.content.via.length)) joinSpace(bot, roomId).catch(() => {}); // a room added to the space
     for (const ev of room?.timeline?.events || []) {
       if (first && !['m.room.member'].includes(ev?.type)) continue;
       try { onRoomEvent(roomId, ev, bot); } catch (e) { console.error('[bridge] matrix event', e.message); }
