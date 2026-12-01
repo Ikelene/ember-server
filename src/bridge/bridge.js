@@ -230,7 +230,8 @@ async function textIn(link, d) {
   return t.replace(/@(everyone|here)\b/g, `@${ZW}$1`).replace(/<@&/g, `<${ZW}@&`).replace(/<@([vlb]:)/g, `<${ZW}@$1`);
 }
 // Ember text -> Discord / Fluxer text (role tokens as names, custom emojis matched by name)
-async function textOut(link, body, communityId) {
+// files: given, our emojis they don't have are collected there as files to send (and left as :name: in the text)
+async function textOut(link, body, communityId, files = null) {
   let t = String(body || '');
   const roles = db.all('SELECT rid, name FROM roles WHERE community_id = ?', communityId);
   t = t.replace(/<@&(r[0-9a-f]{10})>/g, (_, rid) => `@${roles.find(r => r.rid === rid)?.name || 'role'}`);
@@ -255,6 +256,7 @@ async function textOut(link, body, communityId) {
     t = t.replace(/<(a?):(\w+):(e[0-9a-f]{10})>/g, (all, a, n, eid) => {
       const e = (Array.isArray(theirs) ? theirs : []).find(x => String(x.name).toLowerCase() === n.toLowerCase());
       if (e) return `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>`;
+      if (files) { const f = MX().emojiFile(eid, n); if (f) { if (!files.some(x => x.url === f.url) && files.length < 5) files.push(f); return only ? '' : `:${n}:`; } }
       const url = urlOf(eid);
       if (!url) return `:${n}:`;
       if (only) { missing.push(url); return ''; }
@@ -428,9 +430,19 @@ async function ensureHook(link) {
   link.hook_id = String(h.id); link.hook_token = String(h.token);
   return link;
 }
-async function execHook(link, payload) {
-  return PL.rest(link.platform, 'POST', `/webhooks/${link.hook_id}/${link.hook_token}?wait=true`, payload, { auth: false });
+// files: [{ a, local }] uploaded with the message (multipart); none: plain JSON
+async function execHook(link, payload, files = []) {
+  const route = `/webhooks/${link.hook_id}/${link.hook_token}?wait=true`;
+  if (!files.length) return PL.rest(link.platform, 'POST', route, payload, { auth: false });
+  const fs = require('fs');
+  const form = new FormData();
+  const names = files.map(x => clean(x.a.name, 100).replace(/[^\w.-]+/g, '_') || 'file');
+  form.append('payload_json', JSON.stringify({ ...payload, attachments: files.map((x, i) => ({ id: i, filename: names[i] })) }));
+  files.forEach((x, i) => form.append(`files[${i}]`, new Blob([fs.readFileSync(x.local.file)], { type: x.a.mime || 'application/octet-stream' }), names[i]));
+  return PL.rest(link.platform, 'POST', route, payload, { auth: false, form, timeout: 120000 });
 }
+// a platform refusing the files for their size (Discord: 413, or 400 with code 40005)
+const tooBig = e => e.status === 413 || (e.status === 400 && /40005|too large|entity/i.test(e.message));
 // messages.onPost: everything posted here goes to the linked channels, except system lines, instance webhooks and
 // (for a bridged message) the platform it came from
 function onPost(msg, ctx, meta) {
@@ -445,26 +457,37 @@ function onPost(msg, ctx, meta) {
 }
 async function outbound(link, ctx, msg) {
   await ensureHook(link);
-  let text = await textOut(link, msg.body, ctx.c.id);
+  const extras = [];
+  let text = await textOut(link, msg.body, ctx.c.id, extras);
+  const sticker = MX().stickerFile(msg);
+  if (sticker) extras.push(sticker);
   if (msg.reply) {
     const m = db.get('SELECT ext_message_id FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.reply.id), link.platform);
     const who = msg.reply.author?.username || 'Ember';
     text = `> **${who}** ${snippet(msg.reply.body || '(a picture)')}${m ? ` [jump](<${PL.platform(link.platform).jump(link.guild_id, link.ext_channel_id, m.ext_message_id)}>)` : ''}\n${text}`;
   }
-  for (const a of msg.attachments || []) if (a?.url) text += `\n${absUrl(a.url)}`;
-  if (text.length > 2000) text = `${text.slice(0, 1990)}...`;
+  // files kept on this homeserver go over as files (10 at most, 100 MB at most each); over the platform's limit they go as links
+  const all = [...(msg.attachments || []), ...extras];
+  const files = all.map(x => ({ a: x, local: x?.url && !x.expired ? MX().localFile(x, 100 << 20) : null })).filter(x => x.local).slice(0, 10);
+  const linked = list => { let t = text; for (const x of all) if (x?.url && !list.some(f => f.a === x)) t += `\n${absUrl(x.url)}`; return t.length > 2000 ? `${t.slice(0, 1990)}...` : t; };
   const a = msg.author || {};
-  const payload = {
-    content: text, username: hookName(a.display_name || a.username), avatar_url: absUrl(a.pfp) || absUrl(config.get().icon_url) || undefined,
+  const payloadOf = list => ({
+    content: linked(list), username: hookName(a.display_name || a.username), avatar_url: absUrl(a.pfp) || absUrl(config.get().icon_url) || undefined,
     allowed_mentions: { parse: [] }, embeds: msg.embeds?.length ? msg.embeds.slice(0, 10) : undefined,
+  });
+  if (!payloadOf([]).content.trim() && !msg.embeds?.length && !files.length) return;
+  const post = async list => {
+    try { return await execHook(link, payloadOf(list), list); } catch (e) {
+      if (list.length && tooBig(e)) return post([]); // over the upload limit there: links instead
+      throw e;
+    }
   };
-  if (!payload.content.trim() && !payload.embeds) return;
   let sent;
-  try { sent = await execHook(link, payload); } catch (e) {
+  try { sent = await post(files); } catch (e) {
     if (e.status !== 404 && e.status !== 401) throw e;
     link.hook_id = null; link.hook_token = null; // the webhook was deleted over there: make a new one
     await ensureHook(link);
-    sent = await execHook(link, payload);
+    sent = await post(files);
   }
   if (sent?.id) {
     rememberOut(sent.id);
@@ -698,7 +721,7 @@ function init() {
   MX().init();
   VB().init();
   clearInterval(pruneTimer);
-  pruneTimer = setInterval(() => { try { db.run('DELETE FROM bridge_msgs WHERE created_at < ?', now() - RETENTION); } catch { /* closed */ } }, 6 * 3600e3);
+  pruneTimer = setInterval(() => { try { db.run('DELETE FROM bridge_msgs WHERE created_at < ?', now() - RETENTION); db.run('DELETE FROM bridge_msgs_extra WHERE created_at < ?', now() - RETENTION); } catch { /* closed */ } }, 6 * 3600e3);
   pruneTimer.unref();
   try { db.run('DELETE FROM bridge_msgs WHERE created_at < ?', now() - RETENTION); } catch { /* fine */ }
 }

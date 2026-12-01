@@ -25,17 +25,19 @@ const idents = [];       // identify payloads seen by the fake gateway
 const resumes = [];      // resume payloads
 const gw = new Set();    // open gateway sockets
 const voiceOps = [];     // op 4 voice state updates the bot sent
-let fail404 = 0, hookN = 0, msgN = 0, fake, fbase;
+let fail404 = 0, hookN = 0, msgN = 0, fake, fbase, tooBig = 0;
 function fakeServer() {
   const server = http.createServer((req, res) => {
     let body = '';
-    req.on('data', d => { body += d; });
+    req.on('data', d => { body += d.toString('latin1'); });
     req.on('end', () => {
       const u = new URL(req.url, 'http://x');
       const p = u.pathname, auth = req.headers.authorization || null;
       const json = (s, o) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
       let parsed = null; try { parsed = body ? JSON.parse(body) : null; } catch { /* not json */ }
-      calls.push({ method: req.method, path: p + u.search, auth, body: parsed });
+      const ctype = req.headers['content-type'] || '';
+      calls.push({ method: req.method, path: p + u.search, auth, body: parsed, raw: body, ctype });
+      if (req.method === 'POST' && p.startsWith('/webhooks/') && ctype.startsWith('multipart/') && tooBig > 0) { tooBig--; return json(413, { message: 'Request entity too large', code: 40005 }); }
       if (p.startsWith('/avatars/') || p.startsWith('/attachments/')) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
       if (p === '/.well-known/fluxer') return json(200, { endpoints: { api: fbase + '/fluxer', gateway: fbase.replace('http', 'ws') + '/gw' } });
       const pth = p.replace(/^\/fluxer/, '');
@@ -174,6 +176,22 @@ test('platforms + guilds + linking auto-maps channels by name and makes the webh
   const ch = (await alice.a.get(S(''))).body.channels.find(c => c.cid === general);
   assert.deepEqual(ch.bridges, [{ platform: 'discord', name: 'General' }]);
   assert.deepEqual(ch.bridged, { platform: 'discord', name: 'General' });
+});
+
+test('here -> Discord: a file kept here goes over as a file; too big over there, as its link', async () => {
+  const fd = new FormData(); fd.append('file', new Blob([PNG]), 'pixel.png');
+  const up = (await alice.a.raw('POST', `/api/v1/media/upload?sid=${sid}&cid=${general}`, fd)).body;
+  assert.ok(up.url, JSON.stringify(up));
+  const rel = up.url.split('/uploads/')[1];
+  await alice.a.post(`/api/v1/channels/${general}/messages`, { message: 'look at this', attachments: [up] });
+  const call = await until(() => execs().find(c => c.ctype.startsWith('multipart/') && c.raw.includes('look at this')));
+  assert.match(call.raw, /filename="pixel\.png"/);
+  assert.ok(!call.raw.includes(rel)); // the file, not its link
+  tooBig = 1;
+  await alice.a.post(`/api/v1/channels/${general}/messages`, { message: 'and again', attachments: [up] });
+  const link = await until(() => execs().find(c => c.body?.content?.startsWith('and again')));
+  assert.ok(link.body.content.includes(rel));
+  await B.idle();
 });
 
 let inboundId;

@@ -27,7 +27,7 @@ const ROOMS = {                   // room id -> state
 };
 const joined = new Set(['!gen:fake.test', '!rand:fake.test', '!secret:fake.test']);
 const MEMBERS = { '@zed:other.test': { displayname: 'Zeddy', avatar_url: 'mxc://other.test/zedpic' } };
-let batch = 1, sendN = 0, fake, fbase, wellKnown = false;
+let batch = 1, sendN = 0, fake, fbase, wellKnown = false, uploadLimit = null, upN = 0;
 const queue = [], waiters = [];
 // the next /sync answers with these rooms
 function push(rooms) { const w = waiters.shift(); const body = { next_batch: `s${++batch}`, rooms }; if (w) w(body); else queue.push(body); }
@@ -44,6 +44,8 @@ function fakeServer() {
       if (!p.endsWith('/sync')) calls.push({ method: req.method, path: p, auth, body: parsed });
       if (p === '/.well-known/matrix/client') return wellKnown ? json(200, { 'm.homeserver': { base_url: fbase + '/hs/' } }) : json(404, {});
       const c = p.replace(/^\/hs/, '');
+      if (c === '/_matrix/client/v1/media/config') return json(200, uploadLimit ? { 'm.upload.size': uploadLimit } : {});
+      if (c === '/_matrix/media/v3/upload' && req.method === 'POST') return auth === `Bearer ${TOKEN}` ? json(200, { content_uri: `mxc://fake.test/up${++upN}` }) : json(401, { errcode: 'M_UNKNOWN_TOKEN' });
       if (c.startsWith('/_matrix/client/v1/media/')) {
         if (auth !== `Bearer ${TOKEN}`) return json(401, { errcode: 'M_MISSING_TOKEN' });
         res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG);
@@ -283,6 +285,27 @@ test('here -> Matrix: the bot says who wrote it; its own events never come back'
   // a file here goes over as its link
   const up = await say(alice, general, '', { attachments: [{ url: `${base}/uploads/2026/01/abc.png`, type: 'image', name: 'abc.png' }] }).catch(() => null);
   if (up?.status === 200) assert.ok((await until(() => sends().find(c => c.body?.body?.includes('/uploads/2026/01/abc.png')))).body.body.startsWith('alice: '));
+});
+
+test('here -> Matrix: files kept here go up as pictures (with who sent them); past the upload limit, as links', async () => {
+  const fd = new FormData(); fd.append('file', new Blob([PNG]), 'pixel.png');
+  const up = (await alice.a.raw('POST', `/api/v1/media/upload?sid=${sid}&cid=${general}`, fd)).body;
+  assert.ok(up.url, JSON.stringify(up));
+  await say(alice, general, '', { attachments: [up] });
+  const img = await until(() => sends().find(c => c.body?.msgtype === 'm.image'));
+  assert.equal(img.body.url, `mxc://fake.test/up${upN}`);
+  assert.equal(img.body.body, 'alice: pixel.png');
+  assert.equal(img.body.info.mimetype, 'image/png');
+  assert.ok(calls.some(c => c.method === 'POST' && c.path === '/_matrix/media/v3/upload'));
+  await B.idle();
+  uploadLimit = 10; MX.botFor(null).uploadMax = null;
+  const before = sends().length;
+  await say(alice, general, 'too big', { attachments: [up] });
+  const t = await until(() => sends().slice(before).find(c => c.body?.body?.startsWith('alice: too big')));
+  assert.ok(t.body.body.includes(up.url.split('/uploads/')[1]));
+  assert.ok(!sends().slice(before).some(c => c.body?.msgtype === 'm.image'));
+  uploadLimit = null; MX.botFor(null).uploadMax = null;
+  await B.idle();
 });
 
 test('replies are real replies both ways, or a quoted line when the message is not on the other side', async () => {

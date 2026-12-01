@@ -107,15 +107,16 @@ async function endpoints(p) {
 }
 
 // REST. auth=false for webhook execution (the webhook token is the key). token overrides the stored one (validation).
-async function rest(p, method, route, body, { auth = true, token } = {}) {
+// form: a FormData (files) sent instead of a JSON body
+async function rest(p, method, route, body, { auth = true, token, form = null, timeout = 20000 } = {}) {
   const { api } = await endpoints(p);
   const tok = token ?? tokenOf(p);
   for (let i = 0; i < 5; i++) {
     const r = await pfetch(p, api + route, {
       method,
-      headers: { 'User-Agent': UA, ...(auth ? { Authorization: `Bot ${tok}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20000),
+      headers: { 'User-Agent': UA, ...(auth ? { Authorization: `Bot ${tok}` } : {}), ...(body && !form ? { 'Content-Type': 'application/json' } : {}) },
+      body: form || (body ? JSON.stringify(body) : undefined),
+      signal: AbortSignal.timeout(timeout),
     });
     if (r.status === 429) {
       const j = await r.json().catch(() => ({}));

@@ -23,6 +23,8 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS bridge_msgs_ext ON bridge_msgs(ext_message_id, platform);
   CREATE INDEX IF NOT EXISTS bridge_msgs_at ON bridge_msgs(created_at);
+  CREATE TABLE IF NOT EXISTS bridge_msgs_extra (message_id INTEGER NOT NULL, platform TEXT NOT NULL, ext_message_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS bridge_msgs_extra_msg ON bridge_msgs_extra(message_id, platform);
   CREATE TABLE IF NOT EXISTS bridge_from (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, src TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS bridge_emojis (
     eid TEXT PRIMARY KEY, platform TEXT NOT NULL, ext_id TEXT NOT NULL, name TEXT NOT NULL, animated INTEGER NOT NULL DEFAULT 0,

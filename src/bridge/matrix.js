@@ -3,7 +3,9 @@
 // homeserver (its address + an access token). No application service, so nothing has to be installed on the homeserver.
 //   Matrix -> here: the bot long-polls /sync; messages in linked rooms are posted with messages.postBridged as the person
 //                   (display name + picture), tagged "matrix"
-//   here -> Matrix: the bot posts "<name>: <text>" (Matrix has no webhooks: a bot can only speak as itself)
+//   here -> Matrix: the bot posts "<name>: <text>" (Matrix has no webhooks: a bot can only speak as itself); files kept on this
+//                   homeserver are uploaded and sent as pictures / videos / files (over the homeserver's upload limit, or from
+//                   anywhere else, they stay links)
 // Rooms: the bot accepts every invite; invited into a space, it also joins the rooms in it that are open to it (public, or to
 // the space's members), and rooms added to the space later. A channel is linked to one of the rooms it is in. Encrypted rooms can't be linked
 // (the bot holds no keys). Loop prevention: the bot's own events are never taken back in. Edits, deletes and replies are
@@ -118,15 +120,15 @@ function safeLookup(host, opts, cb) {
   });
 }
 // -> { status, headers, body: Buffer }. No redirects are followed.
-function request(method, url, { token, body, timeout = 20000, maxBytes = 4 << 20, signal } = {}) {
+function request(method, url, { token, body, raw, contentType, timeout = 20000, maxBytes = 4 << 20, signal } = {}) {
   return new Promise((resolve, reject) => {
     let u; try { u = new URL(url); } catch { return reject(new Error('bad_url')); }
     const host = u.hostname.replace(/^\[|\]$/g, '');
     if (!local() && net.isIP(host) && isPrivateIp(host)) return reject(Object.assign(new Error('private_address'), { code: 'EPRIVATE' }));
-    const payload = body === undefined || body === null ? null : Buffer.from(JSON.stringify(body));
+    const payload = raw || (body === undefined || body === null ? null : Buffer.from(JSON.stringify(body)));
     const req = (u.protocol === 'https:' ? https : http).request(u, {
       method, timeout, lookup: safeLookup,
-      headers: { 'User-Agent': UA, Accept: '*/*', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}) },
+      headers: { 'User-Agent': UA, Accept: '*/*', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(payload ? { 'Content-Type': raw ? contentType || 'application/octet-stream' : 'application/json', 'Content-Length': payload.length } : {}) },
     }, res => {
       const chunks = []; let n = 0;
       res.on('data', d => { n += d.length; if (n > maxBytes) return req.destroy(Object.assign(new Error('too_big'), { code: 'too_big' })); chunks.push(d); });
@@ -140,9 +142,9 @@ function request(method, url, { token, body, timeout = 20000, maxBytes = 4 << 20
   });
 }
 // the client-server API as JSON. Waits out 429s (retry_after_ms, 15 s at most, 5 tries). Errors carry { status, errcode }
-async function api(method, route, body, { bot = botOf(0), token = bot.token, base = bot.homeserver, timeout, signal, maxBytes } = {}) {
+async function api(method, route, body, { bot = botOf(0), token = bot.token, base = bot.homeserver, timeout, signal, maxBytes, raw, contentType } = {}) {
   for (let i = 0; i < 5; i++) {
-    const r = await request(method, base + route, { token, body, timeout, signal, maxBytes });
+    const r = await request(method, base + route, { token, body, raw, contentType, timeout, signal, maxBytes });
     let j = {}; try { j = r.body.length ? JSON.parse(r.body.toString('utf8')) : {}; } catch { /* not json */ }
     if (r.status === 429) { await sleep(Math.min(Number(j.retry_after_ms) || Number(r.headers['retry-after']) * 1000 || 1000, 15000) + 100); continue; }
     if (r.status < 200 || r.status >= 300) throw Object.assign(new Error(`matrix ${method} ${route.split('?')[0]} -> ${r.status} ${j.errcode || ''}`.trim()), { status: r.status, errcode: j.errcode || null });
@@ -384,12 +386,76 @@ async function inbound(roomId, ev, bot) {
 // ---------------------------------------------------------------- here -> Matrix (the bot says "<name>: <text>")
 let txn = 0;
 const send = (bot, roomId, content) => api('PUT', `${V3}/rooms/${enc(roomId)}/send/m.room.message/${enc(`ember${Date.now()}_${++txn}`)}`, content, { bot });
-function composed(msg, communityId) {
+// an attachment that is a file kept here (this homeserver's /uploads/): where it is on disk, else null (a link from elsewhere)
+function localFile(a, max = 100 << 20) {
+  const u = String(a?.url || '');
+  const m = /^(https?:\/\/[^/]+)?\/uploads\/([A-Za-z0-9_./-]{1,300})$/.exec(u);
+  if (!m || m[2].includes('..') || (m[1] && normalizeOrigin(m[1]) !== origin())) return null;
+  const file = path.join(uploads.root(), m[2]);
+  try { const st = fs.statSync(file); return st.isFile() && st.size <= max ? { file, size: st.size } : null; } catch { return null; }
+}
+// the largest upload the bot's homeserver takes (m.upload.size; null: it doesn't say), asked once an hour
+async function uploadMax(bot) {
+  if (bot.uploadMax && Date.now() - bot.uploadMax.at < 3600e3) return bot.uploadMax.v;
+  let v = null;
+  for (const route of ['/_matrix/client/v1/media/config', '/_matrix/media/v3/config']) {
+    try { const j = await api('GET', route, undefined, { bot, timeout: 8000 }); v = Number(j?.['m.upload.size']) || null; break; } catch { /* the older path then */ }
+  }
+  bot.uploadMax = { at: Date.now(), v };
+  return v;
+}
+// one of our emojis (the server's own, or one a bridge brought in) as a file to send: { url, name, type, mime } or null
+const EXT_MIME = { png: 'image/png', gif: 'image/gif', webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+function asImage(rel, name) {
+  const ext = String(rel).split('.').pop().toLowerCase();
+  return { url: `${origin()}/uploads/${rel}`, name: `${String(name).replace(/[^\w-]+/g, '_') || 'image'}.${ext}`, type: ext === 'gif' ? 'gif' : 'image', mime: EXT_MIME[ext] || 'image/png' };
+}
+function emojiFile(eid, name) {
+  const row = db.get('SELECT file FROM emojis WHERE eid = ?', eid) || (store.ensure(), db.get('SELECT file FROM bridge_emojis WHERE eid = ?', eid));
+  return row?.file ? asImage(row.file, name) : null;
+}
+// the sticker a message was sent with, as a file
+function stickerFile(msg) {
+  const st = msg.sticker;
+  if (!st?.tid || st.deleted) return null;
+  const row = db.get('SELECT file, name FROM stickers WHERE tid = ?', st.tid);
+  return row?.file ? asImage(row.file, row.name || 'sticker') : null;
+}
+// the custom emojis in a message's text (each once, 5 at most) and its sticker, as files
+function extrasOf(msg) {
+  const out = [], seen = new Set();
+  for (const m of String(msg.body || '').matchAll(/<a?:(\w+):(e[0-9a-f]{10})>/g)) {
+    if (seen.has(m[2]) || seen.size >= 5) continue;
+    seen.add(m[2]);
+    const f = emojiFile(m[2], m[1]);
+    if (f) out.push(f);
+  }
+  const s = stickerFile(msg);
+  if (s) out.push(s);
+  return out;
+}
+const KIND = { image: 'm.image', gif: 'm.image', video: 'm.video', audio: 'm.audio' };
+const MIME = { image: 'image/png', gif: 'image/gif', video: 'video/mp4', audio: 'audio/mpeg' };
+// the file uploaded to the bot's homeserver and sent as its own event; caption: who sent it, when the message has no text
+async function sendFile(bot, roomId, a, local, caption) {
+  const name = clean(a.name, 120) || 'file';
+  const mime = /^[\w.+-]+\/[\w.+-]+$/.test(String(a.mime || '')) ? a.mime : MIME[a.type] || 'application/octet-stream';
+  const up = await api('POST', `/_matrix/media/v3/upload?filename=${enc(name)}`, undefined, { bot, raw: fs.readFileSync(local.file), contentType: mime, timeout: 120000 });
+  if (!MXC.test(up?.content_uri || '')) throw new Error('upload_failed');
+  const info = { mimetype: mime, size: local.size, ...(a.width ? { w: Number(a.width) } : {}), ...(a.height ? { h: Number(a.height) } : {}) };
+  return send(bot, roomId, { msgtype: KIND[a.type] || 'm.file', body: caption ? `${caption}: ${name}` : name, filename: name, url: up.content_uri, info });
+}
+// the files of a message that go over as files: kept here, and within the bot's homeserver's upload limit
+async function filesOf(bot, msg) {
+  const max = await uploadMax(bot).catch(() => null);
+  return [...(msg.attachments || []), ...extrasOf(msg)].map(a => ({ a, local: a?.url && !a.expired ? localFile(a, Math.min(max || Infinity, 100 << 20)) : null })).filter(x => x.local).slice(0, 10);
+}
+function composed(msg, communityId, sent = []) {
   const a = msg.author || {};
   const name = clean(a.display_name || a.username, 80) || 'Ember';
   let text = textOut(msg.body, communityId);
   if (!text.trim() && msg.embeds?.length) text = msg.embeds.map(e => [e?.title, e?.description].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
-  for (const f of msg.attachments || []) if (f?.url) text += `${text ? '\n' : ''}${absUrl(f.url)}`;
+  for (const f of msg.attachments || []) if (f?.url && !sent.some(x => x.url === f.url)) text += `${text ? '\n' : ''}${absUrl(f.url)}`;
   if (text.length > 8000) text = `${text.slice(0, 7990)}...`;
   return { name, text };
 }
@@ -398,22 +464,50 @@ const contentOf = (name, text, quote = null) => ({
   formatted_body: `${quote ? `<blockquote>${esc(quote)}</blockquote>` : ''}<strong>${esc(name)}</strong>: ${html(text)}`,
 });
 async function outbound(link, ctx, msg) {
-  const { name, text } = composed(msg, ctx.c.id);
-  if (!text.trim()) return;
+  const bot = botFor(link.community_id);
+  const files = await filesOf(bot, msg);
+  const { name, text } = composed(msg, ctx.c.id, files.map(x => x.a));
+  if (!text.trim() && !files.length) return;
+  const ids = [];
+  // a file that still doesn't go up (too big after all, or the homeserver refused it) is sent as its link
+  const sendAll = async captionFirst => {
+    for (const [i, x] of files.entries()) {
+      const r = await sendFile(bot, link.ext_channel_id, x.a, x.local, captionFirst && !i ? name : null).catch(e => {
+        console.error('[bridge] matrix file', e.message);
+        return send(bot, link.ext_channel_id, contentOf(name, absUrl(x.a.url))).catch(() => null);
+      });
+      if (r?.event_id) ids.push(r.event_id);
+    }
+  };
+  if (!text.trim()) { // files only: the first one says who sent it
+    await sendAll(true);
+    keep(msg.id, link, ids);
+    typingOut(link, false);
+    return;
+  }
   let quote = null, relates = null;
   if (msg.reply) {
     const m = db.get('SELECT ext_message_id FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.reply.id), P);
     if (m) relates = { 'm.in_reply_to': { event_id: m.ext_message_id } };
     else quote = `${msg.reply.author?.display_name || msg.reply.author?.username || 'Ember'}: ${snippet(msg.reply.body || '(a picture)')}`;
   }
-  const sent = await send(botFor(link.community_id), link.ext_channel_id, { ...contentOf(name, text, quote), ...(relates ? { 'm.relates_to': relates } : {}) });
-  if (sent?.event_id) db.run('INSERT OR IGNORE INTO bridge_msgs (message_id, platform, ext_message_id, ext_channel_id, outbound, created_at) VALUES (?, ?, ?, ?, 1, ?)', Number(msg.id), P, String(sent.event_id), link.ext_channel_id, now());
+  const sent = await send(bot, link.ext_channel_id, { ...contentOf(name, text, quote), ...(relates ? { 'm.relates_to': relates } : {}) });
+  if (sent?.event_id) ids.push(sent.event_id);
+  await sendAll(false);
+  keep(msg.id, link, ids);
   typingOut(link, false);
+}
+// the first event stands for the message (edits and replies go to it); the files after it are deleted with it
+function keep(id, link, ids) {
+  if (!ids.length) return;
+  db.run('INSERT OR IGNORE INTO bridge_msgs (message_id, platform, ext_message_id, ext_channel_id, outbound, created_at) VALUES (?, ?, ?, ?, 1, ?)', Number(id), P, String(ids[0]), link.ext_channel_id, now());
+  for (const e of ids.slice(1)) db.run('INSERT INTO bridge_msgs_extra (message_id, platform, ext_message_id, created_at) VALUES (?, ?, ?, ?)', Number(id), P, String(e), now());
 }
 async function editOut(link, ctx, msg) {
   const m = db.get('SELECT ext_message_id, outbound FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.id), P);
   if (!m || !m.outbound) return;
-  const { name, text } = composed(msg, ctx.c.id);
+  const files = await filesOf(botFor(link.community_id), msg);
+  const { name, text } = composed(msg, ctx.c.id, files.map(x => x.a));
   if (!text.trim()) return;
   const fresh = contentOf(name, text);
   await send(botFor(link.community_id), link.ext_channel_id, { ...fresh, body: `* ${fresh.body}`, formatted_body: `* ${fresh.formatted_body}`, 'm.new_content': fresh, 'm.relates_to': { rel_type: 'm.replace', event_id: m.ext_message_id } });
@@ -422,8 +516,10 @@ async function editOut(link, ctx, msg) {
 async function deleteOut(link, id) {
   const m = db.get('SELECT ext_message_id FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(id), P);
   if (!m) return;
+  const extra = db.all('SELECT ext_message_id FROM bridge_msgs_extra WHERE message_id = ? AND platform = ?', Number(id), P).map(r => r.ext_message_id);
   db.run('DELETE FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(id), P);
-  await api('PUT', `${V3}/rooms/${enc(link.ext_channel_id)}/redact/${enc(m.ext_message_id)}/${enc(`ember${Date.now()}_${++txn}`)}`, {}, { bot: botFor(link.community_id) }).catch(() => {});
+  db.run('DELETE FROM bridge_msgs_extra WHERE message_id = ? AND platform = ?', Number(id), P);
+  for (const e of [m.ext_message_id, ...extra]) await api('PUT', `${V3}/rooms/${enc(link.ext_channel_id)}/redact/${enc(e)}/${enc(`ember${Date.now()}_${++txn}`)}`, {}, { bot: botFor(link.community_id) }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- who is typing
@@ -571,6 +667,6 @@ function shutdown() { for (const b of bots.values()) { if (b.client) b.client.st
 const _test = { allowLocal(on) { allowLocal = !!on; }, setResolver(fn) { resolver = fn; }, resetResolver() { resolver = (host, cb) => dns.lookup(host, { all: true }, cb); }, client: (key = 0) => botOf(key).client, forget: () => botOf(0).forget(), bots };
 
 module.exports = {
-  P, configured, botId, homeserver, settingsView, saveSettings, serverView, saveServer, botFor, hasOwn, rooms, roomOf, outbound, editOut, deleteOut, init, shutdown,
+  P, configured, botId, localFile, emojiFile, stickerFile, homeserver, settingsView, saveSettings, serverView, saveServer, botFor, hasOwn, rooms, roomOf, outbound, editOut, deleteOut, init, shutdown,
   hostAvatar, cleanHomeserver, cleanToken, discover, whoami, api, media, MXC, typingIn, typingOut, textIn, textOut, splitReply, onRoomEvent, onSync, safeLookup, _test,
 };
