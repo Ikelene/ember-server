@@ -261,10 +261,17 @@ test('uploads: per minute, files each member keeps, allowed types, expiry, stora
   await settings({ uploads: { per_minute: 599 } });
   assert.equal(JSON.parse(db.get('SELECT settings FROM communities WHERE sid = ?', sid).settings).uploads.expire_days, 2);
   await settings({ uploads: { per_minute: 600 } });
-  await limits({ files_per_member: 5 });
-  const full = (await up(bob)).body;
-  assert.equal(full.error, 'plan_limit');
-  assert.equal(full.what, 'files_per_member');
+  // past the files each member keeps: the new one goes in, and bob's oldest go (shown as expired) to make room
+  const bobId = db.get("SELECT id FROM users WHERE username = 'bob'").id;
+  const kept = () => db.all('SELECT path FROM uploads WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, rowid', bobId, Date.now()).map(r => r.path);
+  const oldest = kept()[0];
+  await limits({ files_per_member: 2 });
+  const fresh = (await up(bob)).body;
+  assert.ok(fresh.url, JSON.stringify(fresh));
+  assert.equal(kept().length, 2);
+  assert.ok(kept().includes(fresh.url.split('/uploads/')[1]));
+  assert.ok(!db.get('SELECT 1 FROM uploads WHERE path = ?', oldest));
+  await limits({ files_per_member: null });
   // expiry: the longest a file is kept; members pick shorter; expired files stop counting and are swept
   await limits({ upload_expiry_days: 7 });
   assert.equal((await owner.a.get(S + '/settings')).body.settings.homeserver.uploads.expire_days, 7);

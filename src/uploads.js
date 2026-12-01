@@ -195,8 +195,8 @@ const recent = new Map(); // user id -> upload times in the last minute
 // what one server's uploads take (uploads from before they were tied to a server belong to none); without one: everything
 const storageUsed = cid => (cid == null ? db.get('SELECT COALESCE(SUM(size), 0) AS n FROM uploads').n : db.get('SELECT COALESCE(SUM(size), 0) AS n FROM uploads WHERE community_id = ?', cid).n);
 const keptBy = userId => db.get('SELECT COUNT(*) AS n FROM uploads WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)', userId, now()).n;
-// before the file is read: uploads per minute (the server's), files each member can keep and total storage (the homeserver's
-// limits). -> the uploads settings in force (settings.get: the server's own + what the homeserver applies)
+// before the file is read: uploads per minute (the server's) and total storage (the homeserver's limits; files each member
+// keeps is makeRoom, once the new file is in). -> the uploads settings in force (settings.get: the server's own + what the homeserver applies)
 function beforeUpload(c, snap, me) {
   const s = S().get(c).uploads;
   const L = require('./limits');
@@ -205,10 +205,6 @@ function beforeUpload(c, snap, me) {
     if (recent.size > 5000) for (const [k, v] of recent) if (!v.length || t - v[v.length - 1] > 60000) recent.delete(k);
     if (list.length >= s.per_minute) { recent.set(key, list); throw err('upload_rate_limited', 429, { per_minute: s.per_minute }); }
     list.push(t); recent.set(key, list);
-    if (s.files_per_member != null) {
-      const used = keptBy(me.id);
-      if (used >= s.files_per_member) throw L.planLimit('files_per_member', s.files_per_member, used, c.id);
-    }
   }
   if (s.storage_mb != null && storageUsed(c.id) >= s.storage_mb * MB) throw L.planLimit('storage_mb', s.storage_mb, Math.ceil(storageUsed(c.id) / MB), c.id);
   return s;
@@ -241,7 +237,19 @@ async function acceptUpload(c, me, buf, name, s, { expiresInDays, sealed = false
   const pick = Number(expiresInDays);
   if (Number.isInteger(pick) && pick >= 1 && pick <= 3650 && (days == null || pick < days)) days = pick;
   const kept = { expiresAt: days == null ? null : now() + days * 86400000, communityId: c.id };
-  return sealed ? storeSealed(buf, me.id, kept) : storeUpload(buf, name, me.id, { ...kept, dims });
+  const out = sealed ? storeSealed(buf, me.id, kept) : storeUpload(buf, name, me.id, { ...kept, dims });
+  makeRoom(c, me, s);
+  return out;
+}
+// past the files a member may keep (the homeserver's limit, counting all of theirs): their oldest go, like files past their
+// time (messages show them as expired), so the new one fits. A server's owner has no such limit there.
+function makeRoom(c, me, s) {
+  if (s.files_per_member == null || c.owner_id === me.id) return;
+  const over = keptBy(me.id) - s.files_per_member;
+  if (over <= 0) return;
+  const t = now();
+  for (const u of db.all('SELECT path FROM uploads WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, rowid LIMIT ?', me.id, t, over)) db.run('UPDATE uploads SET expires_at = ? WHERE path = ?', t - 1, u.path);
+  sweepExpired(); // (500 at a time: the rest no longer count, and go on the next sweep)
 }
 
 // Compressing a video can take minutes, and a proxy in front (Cloudflare: 100 s) drops a request that stays silent that long.
