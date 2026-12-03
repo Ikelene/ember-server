@@ -160,14 +160,45 @@ async function hostAvatar(p, user) {
   return `${origin()}/uploads/${rel}`;
 }
 // an attachment over there -> an upload here (capped by the community's / instance's upload limit, 25 MB at most)
+const hostedName = n => String(n || 'file').replace(/[^\w.-]+/g, '_').slice(-80) || 'file';
 async function hostFile(p, a, maxBytes, communityId = null) {
   const url = String(a.url || a.proxy_url || '');
   if (!PL.platform(p).media.test(url) || (Number(a.size) || 0) > maxBytes) return null;
   try {
     const buf = await download(url, maxBytes);
-    const up = uploads.storeUpload(buf, String(a.filename || 'file').replace(/[^\w.-]+/g, '_').slice(-80) || 'file', null, { communityId });
+    const up = uploads.storeUpload(buf, hostedName(a.filename), null, { communityId });
     return { url: up.url, type: up.type, name: up.name, size: up.size, width: up.width || a.width || undefined, height: up.height || a.height || undefined };
   } catch { return null; }
+}
+
+// A Discord file link pasted into a message only opens inside Discord (it needs a signature that runs out), so the file is copied here
+// like an attachment: the bot asks Discord for a working link. <link> and ||link|| stay links.
+const FILE_LINK = /(^|[^<|\w])(https?:\/\/[^\s<>|]+\/(?:ephemeral-)?attachments\/\d+\/\d+\/[^\s<>|)\]"'`*]+)(?![>|])/g;
+const fileLinks = t => [...new Set([...String(t || '').matchAll(FILE_LINK)].map(m => m[2]))].filter(u => PL.platform('discord').media.test(u));
+const linkName = u => { try { return decodeURIComponent(new URL(u).pathname.split('/').pop()); } catch { return 'file'; } };
+async function hostLinks(body, room, maxBytes, communityId) {
+  const links = fileLinks(body).slice(0, room), out = [];
+  if (!links.length) return out;
+  const fresh = new Map();
+  if (PL.tokenOf('discord')) {
+    const r = await PL.rest('discord', 'POST', '/attachments/refresh-urls', { attachment_urls: links }).catch(e => { log('bridge', `refresh file links: ${e.message}`); return null; });
+    for (const x of r?.refreshed_urls || []) if (x?.refreshed) fresh.set(String(x.original), String(x.refreshed));
+  }
+  for (const u of links) {
+    const h = await hostFile('discord', { url: fresh.get(u) || u, filename: linkName(u) }, maxBytes, communityId);
+    if (h) out.push(h);
+  }
+  return out;
+}
+// the text without the links (alone on their line) whose file is attached. An edit, or Discord's own update when it adds a preview, has them again
+function withoutHosted(body, atts) {
+  const names = (atts || []).map(a => a.name);
+  return String(body).split('\n').filter(line => {
+    const u = line.trim(), i = fileLinks(u)[0] === u ? names.indexOf(hostedName(linkName(u))) : -1;
+    if (i < 0) return true;
+    names.splice(i, 1);
+    return false;
+  }).join('\n');
 }
 
 // ---------------------------------------------------------------- text both ways
@@ -365,7 +396,9 @@ function onEvent(p, t, d) {
       if (d.content === undefined) return;
       const link = linkByExt(p, d.channel_id);
       const m = db.get('SELECT message_id FROM bridge_msgs WHERE ext_message_id = ? AND platform = ? AND outbound = 0', String(d.id), p);
-      if (link && m) M().editBridged(m.message_id, await textIn(link, d));
+      if (!link || !m) return;
+      let atts = []; try { atts = JSON.parse(db.get('SELECT attachments FROM messages WHERE id = ?', m.message_id)?.attachments || '[]'); } catch { /* none */ }
+      M().editBridged(m.message_id, withoutHosted(await textIn(link, d), atts));
     });
   }
   if (t === 'MESSAGE_DELETE' || t === 'MESSAGE_DELETE_BULK') {
@@ -400,6 +433,10 @@ async function inbound(p, d) {
   for (const s of (d.sticker_items || d.stickers || []).slice(0, 2)) {
     const h = atts.length < 4 && c.allow_uploads ? await hostFile(p, { url: `${PL.platform(p).cdn}/stickers/${s.id}.png`, filename: `${s.name || 'sticker'}.png` }, maxBytes, c.id) : null;
     if (h) atts.push(h);
+  }
+  if (c.allow_uploads && atts.length < 4) {
+    const linked = await hostLinks(body, 4 - atts.length, maxBytes, c.id);
+    if (linked.length) { atts.push(...linked); body = withoutHosted(body, linked); }
   }
   if (extra.length) body = [body, ...extra].filter(Boolean).join('\n');
   // replies: to a bridged message = a real reply; otherwise quote what they answered

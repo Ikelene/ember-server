@@ -38,7 +38,8 @@ function fakeServer() {
       const ctype = req.headers['content-type'] || '';
       calls.push({ method: req.method, path: p + u.search, auth, body: parsed, raw: body, ctype });
       if (req.method === 'POST' && p.startsWith('/webhooks/') && ctype.startsWith('multipart/') && tooBig > 0) { tooBig--; return json(413, { message: 'Request entity too large', code: 40005 }); }
-      if (p.startsWith('/avatars/') || p.startsWith('/attachments/')) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
+      if (/^\/attachments\/77\//.test(p) && !u.searchParams.get('hm')) return json(404, { message: 'This content is no longer available.' }); // (a link without its signature)
+      if (p.startsWith('/avatars/') || (p.startsWith('/attachments/') && req.method === 'GET')) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
       if (p === '/.well-known/fluxer') return json(200, { endpoints: { api: fbase + '/fluxer', gateway: fbase.replace('http', 'ws') + '/gw' } });
       const pth = p.replace(/^\/fluxer/, '');
       const okAuth = auth === `Bot ${TOKEN}` || auth === `Bot ${FTOKEN}`;
@@ -50,6 +51,7 @@ function fakeServer() {
         if (req.method === 'PATCH' || req.method === 'DELETE') return mid ? json(200, { id: mid }) : (res.writeHead(204), res.end());
       }
       if (!okAuth) return json(401, { message: '401: Unauthorized' });
+      if (pth === '/attachments/refresh-urls') return json(200, { refreshed_urls: parsed.attachment_urls.map(u => ({ original: u, refreshed: u.includes('/gone') ? u : `${u}?ex=1&hm=2` })) });
       if (pth === '/gateway/bot') return json(200, { url: fbase.replace('http', 'ws') + '/gw' });
       if (pth === '/users/@me/guilds') return json(200, [{ id: '111', name: 'Fake Guild', icon: null }]);
       if (pth === '/guilds/111') return json(200, { id: '111', name: 'Fake Guild' });
@@ -220,6 +222,33 @@ test('Discord -> here: posted as the person, picture + attachment re-hosted, not
   dispatch('MESSAGE_CREATE', { id: '5002', channel_id: '223', type: 0, author: { id: '43', username: 'x' }, content: 'elsewhere' });
   await sleep(100); await B.idle();
   assert.ok(!(await alice.a.get(`/api/v1/channels/${general}/messages`)).body.messages.some(x => x.body === 'elsewhere'));
+});
+
+test('Discord -> here: a pasted Discord file link is copied here, and the preview update is not an edit', async () => {
+  const url = `${fbase}/attachments/77/88/Mischief_mode.png`, dead = `${fbase}/attachments/77/88/gone.png`;
+  const say = async (id, content) => {
+    dispatch('MESSAGE_CREATE', { id, channel_id: '222', type: 0, author: { id: '42', username: 'zed' }, content });
+    const { message_id } = await until(() => require('../src/db').get('SELECT message_id FROM bridge_msgs WHERE ext_message_id = ?', id));
+    return async () => (await alice.a.get(`/api/v1/channels/${general}/messages`)).body.messages.find(x => Number(x.id) === message_id);
+  };
+  const one = await say('5101', url);
+  let m = await one();
+  assert.equal(m.body, '');
+  assert.equal(m.attachments.length, 1);
+  assert.equal(m.attachments[0].name, 'Mischief_mode.png');
+  assert.equal(m.attachments[0].type, 'image');
+  dispatch('MESSAGE_UPDATE', { id: '5101', channel_id: '222', content: url, embeds: [{ type: 'image', url }] });
+  await sleep(100); await B.idle();
+  m = await one();
+  assert.equal(m.body, ''); assert.ok(!m.edited_at);
+  const two = await (await say('5102', `look: ${url} nice`))();
+  assert.equal(two.body, `look: ${url} nice`); assert.equal(two.attachments.length, 1);
+  const gone = await (await say('5103', dead))();
+  assert.equal(gone.body, dead); assert.ok(!gone.attachments?.length);
+  const quiet = await (await say('5104', `<${url}> ||${url}||`))();
+  assert.ok(!quiet.attachments?.length);
+  for (const id of ['5101', '5102', '5103', '5104']) dispatch('MESSAGE_DELETE', { id, channel_id: '222' });
+  await sleep(100); await B.idle();
 });
 
 let outId, outExt;
