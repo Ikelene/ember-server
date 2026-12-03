@@ -15,6 +15,7 @@ const { KIND_NOOKARA } = require('../compat');
 const AP = () => require('../account-profile');
 const gateway = () => require('../gateway');
 const flags = () => require('../account-flags');
+const PF = () => require('../profile-fields');
 
 const CACHE_TTL = 10 * 60 * 1000;
 const NAME = /^[a-z0-9_.-]{1,32}$/;
@@ -125,6 +126,7 @@ function localProfile(u, showPresence) {
     ...snippetOf(u), bio: p.bio, pronouns: p.pronouns, banner_url: absolute(p.banner), color: p.color,
     presence: { status: showPresence && gateway().present(u.id) ? 'online' : 'offline' },
     updated_at: u.profile_updated_at || u.created_at,
+    ...(where.s2sElsewhere(u) ? {} : { fields: PF().fieldsOf(u.id) }), // custom fields (§4c.9; a Nookara account's are kept there)
   };
 }
 function cleanProfile(o, id) {
@@ -133,7 +135,7 @@ function cleanProfile(o, id) {
   const status = PRESENCE.includes(o.presence?.status) ? o.presence.status : 'offline';
   const activity = text(o.presence?.activity, 128);
   return { ...s, bio: text(o.bio, 300), pronouns: text(o.pronouns, 40), banner_url: urlIn(o.banner_url), color: /^#[0-9a-f]{6}$/i.test(String(o.color || '')) ? o.color : null,
-    presence: { status, ...(activity ? { activity } : {}) }, updated_at: Number.isFinite(o.updated_at) ? o.updated_at : null,
+    presence: { status, ...(activity ? { activity } : {}) }, updated_at: Number.isFinite(o.updated_at) ? o.updated_at : null, fields: PF().cleanFields(o.fields),
     ...(flags().cleanHome(o.home_flag) ? { home_flag: flags().cleanHome(o.home_flag) } : {}) }; // (what its homeserver flagged it as, §4c.8)
 }
 // the profile of an account of another homeserver: asked over s2s, kept for ten minutes; an old copy is better than none

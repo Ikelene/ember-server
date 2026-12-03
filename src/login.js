@@ -295,7 +295,7 @@ function discovery() {
   const cfg = config.get(), hosts = config.mode() === 'local';
   return {
     accounts: { hosts_accounts: hosts, registration: hosts ? REG.mode() : 'closed', remote_accounts: { mode: cfg.accounts.remote_accounts.mode }, ...(config.nookaraIdentity() ? { nookara_identity: true } : {}) },
-    ...(hosts ? { login: { authorize_url: `${cfg.public_url}/login`, token_url: `${cfg.public_url}/api/v2/auth/token`, revoke_url: `${cfg.public_url}/api/v2/auth/revoke`, account_url: `${cfg.public_url}/account`, methods: enabledMethods() } } : {}),
+    ...(hosts ? { login: { authorize_url: `${cfg.public_url}/login`, token_url: `${cfg.public_url}/api/v2/auth/token`, revoke_url: `${cfg.public_url}/api/v2/auth/revoke`, account_url: `${cfg.public_url}/account`, ...require('./device-login').discovery(), methods: enabledMethods() } } : {}),
   };
 }
 

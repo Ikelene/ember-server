@@ -136,7 +136,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
   "communities": [ { "sid": "s…", "slug": "camp-fire", "address": "camp-fire@chat.example", "name": "…", "icon_url": null, "description": "", "member_count": 3, "join_policy": "open" | "request" | … } ],
   "community": <one entry of the same shape> | null,
   "accounts": { "hosts_accounts": true, "registration": "open", "remote_accounts": { "mode": "none" } },
-  "login": { "authorize_url": "…/login", "token_url": "…/api/v2/auth/token", "revoke_url": "…/api/v2/auth/revoke", "methods": [ { "id": "password", "kind": "password", "name": "Password" } ] },
+  "login": { "authorize_url": "…/login", "token_url": "…/api/v2/auth/token", "revoke_url": "…/api/v2/auth/revoke", "device_authorization_url": "…/api/v2/auth/device", "device_token_url": "…/api/v2/auth/device/token", "methods": [ { "id": "password", "kind": "password", "name": "Password" } ] },
   "instance_key": "<b64url raw 32-byte Ed25519 public key>", "instance_id": "ik_…"
 }
 ```
@@ -319,7 +319,20 @@ Both answer
 **The account page: `GET /account`.** A page for people, on the homeserver itself, in the style of the sign-in page (plain HTML, no scripts, nothing loaded from elsewhere, refuses to be framed, answers no other origin). It shows the handle and lets the person edit the display name, pronouns, bio and picture (§4.1), choose who may start a DM with them (`dm_from`, §4c.3), link and unlink sign-in methods (the routes above), see the account's sessions and sign one out, sign out of the page, and sign out everywhere (every session and refresh token of the account ends and its gateway connections close).
 - Signing in: without a session the page sends the browser to `/login` as an ordinary authorization request (`client_id=ember`, PKCE, `redirect_uri=<public_url>/account/auth/callback.html`, the state and verifier kept in the cookie `ember_account_login` for 10 minutes). The callback swaps the code at the token endpoint and keeps the access token in the cookie `ember_account` (`HttpOnly`, `SameSite=Lax`, `Path=/account`, `Secure` on https, one hour): it is never sent to any other path. Like every `redirect_uri`, this needs a `public_url` that is https (or this machine).
 - Changes are form posts (`POST /account/profile`, `/account/avatar` (multipart, `file`), `/account/avatar/remove`, `/account/dm-privacy`, `/account/logins/link`, `/account/logins/unlink`, `/account/sessions/end`, `/account/signout`, `/account/signout-all`). Each carries `csrf`, a token derived from the session (base64url SHA-256 of `ember-account-csrf\n<session token>`); a post without it gets the page again with 403 and changes nothing. A post answers with a redirect to `/account?ok=<what>` or `/account?error=<code>`.
-- A session in the list is one sign-in: a refresh-token family (an Ember client, this page), or a session of the older sign-in routes.
+- A session in the list is one sign-in: a refresh-token family (an Ember client, this page), or a session of the older sign-in routes. One made by a device sign-in (below) shows the app's name.
+
+#### 4a.1 Device sign-in: apps without a redirect address
+
+A Scratch project, a script or a game has no address a browser could be sent back to, and should never see a password. It signs a person in the way RFC 8628 describes:
+
+1. **`POST /api/v2/auth/device`** `{ client_name? }` -> `{ device_code, user_code: "XXXX-XXXX", verification_uri, verification_uri_complete, expires_in: 900, interval: 3 }`. `client_name` (up to 48 characters) is what the person is shown, next to the host of the request's `Origin`. The address is in discovery as `login.device_authorization_url` (and `login.device_token_url`): a homeserver without it does not have device sign-in.
+2. The app shows `user_code` and opens `verification_uri_complete` in a browser (or shows `verification_uri` for another device). The page signs the person in (like the account page), names the app and the account, and asks: Allow, Don't allow, or another account.
+3. Meanwhile the app asks **`POST /api/v2/auth/device/token`** `{ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code }` every `interval` seconds. Until there is an answer it gets `400 authorization_pending`, or `slow_down` when it asks too often (wait 5 seconds longer from then on). Then: the same answer as the token endpoint (`access_token`, `refresh_token`, `expires_in`, `account`), once; `403 access_denied`; or `400 expired_token` (too late, unknown, already used).
+4. `{ grant_type: "refresh_token", refresh_token }` at the same address gives new tokens. They rotate like the others. (Refresh tokens of a device sign-in are only good here, not at `/api/v2/auth/token`.)
+
+Both answer any origin. Codes are kept in memory: after a restart of the homeserver a new one is needed. Limits: 60 started per address in ten minutes, 600 token requests per address a minute.
+
+A session from a device sign-in is an ordinary session for chatting, voice, servers, the social API and cross-homeserver sign-in. `403 own_clients_only` answers everything about how the account signs in (`/api/v2/account/*`, `/login/link/*`), its encryption keys (§4d.2), claiming, and every route for homeserver admins.
 
 ---
 
@@ -542,7 +555,8 @@ Gateway, to the account's own connections on whichever homeserver sent it: `{ ty
 { "id": "l:5@a.example", "handle": "alice@a.example", "display_name": "Alice", "avatar_url": "https://a.example/uploads/..." | null,
   "bio": "..." | null, "pronouns": "..." | null, "banner_url": null, "color": "#aabbcc" | null,
   "presence": { "status": "online" | "idle" | "dnd" | "offline", "activity": "..." },   // activity is optional
-  "updated_at": 1764200000000 }
+  "updated_at": 1764200000000,
+  "fields": { "cc.example.favourite": "blue" } }   // custom fields, 4c.9. Optional
 ```
 `presence` is for friends: a homeserver gets the real status only when one of its accounts is a friend of that account, `offline` otherwise.
 
@@ -617,6 +631,28 @@ Admin routes (homeserver admins, `403 not_allowed` otherwise):
 - `GET /api/v2/homeserver/audit[?action=&before=&limit=]` -> `{ entries: [{ id, action, actor, target, details, created_at }], has_more, actions }`: the homeserver's own audit log (what is not about one community). Every set and clear is recorded (`account_flag_set` / `account_flag_clear`, `details.previous` = what it was).
 
 Gateway: after a change every connected client that may see it gets `{ type: "account_flag_update", account: "<id>", flag: <as that client sees it> | null }` (not the flagged account's own clients).
+
+#### 4c.9 Custom profile fields
+
+Any client may save keys and values of its own on its user's profile. The account's homeserver keeps them, and everyone who can see the profile can read them, on every homeserver. The idea and the key grammar are those of Matrix's extended profiles. `features.profile_fields` says that a homeserver has them.
+
+- A **key** is 1 to 255 characters: a lower case letter, then lower case letters, digits, `_`, `.` and `-`. Put something of yours in front (`cc.example.favourite_colour`) so two clients do not overwrite each other.
+- A **value** is any JSON (up to 16 levels deep): a string, a number, `true`, `null`, a list, an object.
+- An account has at most 100 fields, 32 KiB in all (keys and values as JSON). They are public: never put a secret in one.
+
+On the account's own homeserver, with a session of the account (`400 local_accounts_only` for others):
+- `GET /api/v2/profile/fields` -> `{ fields: { <key>: <value> } }`
+- `GET /api/v2/profile/fields/<key>` -> `{ key, value }`, `404 field_not_found`
+- `PUT /api/v2/profile/fields/<key>` `{ value }` -> `{ key, value }`. `400 invalid_field_key | value_required | invalid_field_value | too_many_fields { max }`, `413 profile_too_large { max_bytes }`, `429 rate_limited` (60 changes a minute).
+- `DELETE /api/v2/profile/fields/<key>` -> `{ ok: true }`, `404 field_not_found`
+
+Anyone's, with any account hosted here:
+- `GET /api/v2/social/profile/<id>/fields[/<key>]` -> `{ id, fields }` or `{ key, value }`. They are also on the profile itself (`profile.fields`).
+- Another homeserver's are part of its s2s profile (§4c.5) and kept as long as that is (10 minutes). `?fresh=1` asks again (30 times a minute per account, and not within 15 seconds). A receiver keeps only what it could have saved itself: fields with a wrong key are dropped, and nothing past the limits is taken.
+
+A moderator who resets a member's profile (§6.7) clears an account's fields with it. Clients may show fields with a simple value (text, a number, yes / no) on a profile, and should treat them as text someone typed.
+
+While a homeserver's Nookara accounts have their social API elsewhere (§4c, `social.api_url`), their fields are kept there as well. The routes above work for them all the same: this homeserver passes them on, with two calls only it may make: `GET <s2s_url>/profile/<id>/fields` -> `{ fields }` and `POST <s2s_url>/profile/<id>/fields` `{ key, value }` or `{ key, remove: true }`, signed as usual and for its own domain's accounts only.
 
 ### 4d. End-to-end encrypted DMs
 

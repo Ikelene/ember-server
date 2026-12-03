@@ -12,6 +12,7 @@ const s2s = require('./s2s');
 function register(app) {
   s2s.register(app);
   require('./people').register(app);
+  require('../profile-fields').register(app); // custom profile fields (§4c.9)
   require('./friends').register(app);
   require('./keys').register(app);
   require('./e2ee').register(app);

@@ -4,6 +4,8 @@ const auth = require('./auth');
 const { err } = require('./util');
 const managed = require('./managed');
 
+// what a session from a device sign-in (device-login.js: a Scratch project, a script) may not touch: how the account signs in, and the homeserver
+const OWN_CLIENTS = /^\/(api\/v2\/(account|homeserver)\/|api\/v1\/instance\/claim|login\/link\/)/;
 const RESTRICTED_MSG = 'Ember is switched off for your account.';
 const MAX_JSON = 1024 * 1024;
 const CORS = {
@@ -83,6 +85,7 @@ class App {
           // Ember switched off for the Nookara account: nothing but signing out / back in (which Nookara refuses too)
           if (!pathname.startsWith('/api/v1/auth/') && await require('./profiles').gate(s.user)) throw err('account_restricted', 403, { message: RESTRICTED_MSG });
           req.user = s.user; req.session = s; req.scopes = s.scopes;
+          if (s.app?.device && (r.opts.admin || r.opts.owner || OWN_CLIENTS.test(pathname))) throw err('own_clients_only', 403);
           if (r.opts.admin && !auth.isAdmin(s.user)) throw err('not_allowed', 403);
           if (r.opts.owner && !auth.isOwner(s.user)) throw err('owner_only', 403);
         }

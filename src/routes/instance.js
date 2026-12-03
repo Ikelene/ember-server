@@ -33,7 +33,7 @@ function discovery({ legacy = false } = {}) {
     nookara: nk ? { issuer: cfg.nookara_url, jwks_url: `${cfg.nookara_url}${NOOKARA_PATHS.jwks}`, signing_issuers: require('../signing').issuers() } : null,
     claimed: auth.claimed() && !auth.ownerStranded(), // false also when the owner's account can't sign in under this accounts mode: the setup code hands it over
     registration: mode === 'local' && (cfg.registration === 'open' || !auth.claimed()) ? 'open' : 'closed',
-    features: { signing: nk, voice: require('../voice').available(), uploads: true, youtube: require('../youtube').enabled(), minecraft: true, bridges: require('../bridge').features(), member_presence: true, wake: true, server_profiles: true, account_profiles: mode === 'local' },
+    features: { signing: nk, voice: require('../voice').available(), uploads: true, youtube: require('../youtube').enabled(), minecraft: true, bridges: require('../bridge').features(), member_presence: true, wake: true, server_profiles: true, account_profiles: mode === 'local', profile_fields: mode === 'local' },
     max_upload_mb: cfg.max_upload_mb,
     dms: { require_encryption: cfg.dms.require_encryption }, // §4d: false = unencrypted DM messages are let in while someone in the DM has no keys
     read_only: managed.readOnly(), // PROTOCOL §19.5

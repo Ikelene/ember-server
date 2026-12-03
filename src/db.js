@@ -453,6 +453,14 @@ const MIGRATIONS = [
     id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER, action TEXT NOT NULL, target_kind TEXT, target_id TEXT, target_name TEXT, details TEXT, created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS homeserver_audit_action ON homeserver_audit(action, id);`,
+  // v40: custom profile fields (profile-fields.js, PROTOCOL §4c.9), and which app a device sign-in was for (device-login.js,
+  // §4a.1): kept with the refresh token so every access token it gives says so too
+  d => {
+    d.exec(`CREATE TABLE IF NOT EXISTS profile_fields (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, key)
+    );`);
+    if (!d.prepare('PRAGMA table_info(refresh_tokens)').all().some(x => x.name === 'app')) d.exec('ALTER TABLE refresh_tokens ADD COLUMN app TEXT');
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

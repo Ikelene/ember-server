@@ -90,10 +90,11 @@ function usable(userId) {
   if (require('./registration').isPending(u)) throw oauthErr('access_denied', 'This account is waiting for an admin.', 403);
   return u;
 }
-function issueTokens(u, clientId, family = randHex(16)) {
+// app: what a device sign-in (device-login.js) was for, carried by every token of the family
+function issueTokens(u, clientId, family = randHex(16), app = null) {
   const refresh = b64url(crypto.randomBytes(32));
-  db.run('INSERT INTO refresh_tokens (hash, family, user_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)', sha256(refresh), family, u.id, clientId, now(), now() + REFRESH_TTL);
-  const access = auth.createSession(u.id, auth.LOCAL_SCOPES, null, { ttl: ACCESS_TTL, family });
+  db.run('INSERT INTO refresh_tokens (hash, family, user_id, client_id, created_at, expires_at, app) VALUES (?, ?, ?, ?, ?, ?, ?)', sha256(refresh), family, u.id, clientId, now(), now() + REFRESH_TTL, app ? JSON.stringify(app) : null);
+  const access = auth.createSession(u.id, auth.LOCAL_SCOPES, app, { ttl: ACCESS_TTL, family });
   return { family, body: { access_token: access, refresh_token: refresh, expires_in: ACCESS_TTL / 1000, token_type: 'Bearer', account: accountView(u) } };
 }
 
@@ -144,7 +145,8 @@ function grantRefresh(b) {
   if (row.expires_at < t) { db.run('DELETE FROM refresh_tokens WHERE hash = ?', hash); throw oauthErr('invalid_grant', 'The refresh token has expired.'); }
   const u = usable(row.user_id);
   db.run('UPDATE refresh_tokens SET used_at = ? WHERE hash = ?', t, hash);
-  const out = issueTokens(u, row.client_id, row.family);
+  let app = null; try { app = row.app ? JSON.parse(row.app) : null; } catch { /* none */ }
+  const out = issueTokens(u, row.client_id, row.family, app);
   sweep(t);
   db.run('INSERT OR REPLACE INTO oauth_grace (hash, sealed, exp) VALUES (?, ?, ?)', hash, sealGrace(token, out.body), t + REUSE_GRACE);
   return out.body;
@@ -158,6 +160,7 @@ function token(body) {
   if (b.grant_type === 'refresh_token') return grantRefresh(b);
   throw oauthErr('unsupported_grant_type', 'grant_type must be authorization_code or refresh_token.');
 }
+const refresh = (refresh_token, client_id) => grantRefresh({ refresh_token, client_id }); // (device-login.js)
 // POST /api/v2/auth/revoke { token }: a refresh token or an access token; its whole family ends. Always answers ok.
 function revoke(tok) {
   if (typeof tok !== 'string' || !tok || tok.length > 200) return;
@@ -168,4 +171,4 @@ function revoke(tok) {
 }
 
 const _test = { expireCodes() { db.run('UPDATE oauth_codes SET exp = 0'); }, ageRefresh(ms) { db.run('UPDATE refresh_tokens SET used_at = used_at - ? WHERE used_at IS NOT NULL', ms); } };
-module.exports = { CLIENT_ID, checkRedirect, redirectWith, parseAuthz, issueCode, issueTokens, token, revoke, accountView, _test };
+module.exports = { CLIENT_ID, checkRedirect, redirectWith, parseAuthz, issueCode, issueTokens, usable, refresh, token, revoke, accountView, _test };

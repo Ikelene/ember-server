@@ -46,13 +46,14 @@ function session(req) {
 const back = (res, q = '', set = []) => page.redirect(res, '/account' + q, set);
 
 // no session: off to the homeserver's own sign-in page, as an OAuth client whose redirect address is this page
-function toLogin(res) {
+// device: come back to the device sign-in page (device-login.js) with this code ('ask': without one). another: someone else signs in
+function toLogin(res, { device = '', another = false } = {}) {
   const state = b64url(crypto.randomBytes(16)), verifier = b64url(crypto.randomBytes(32));
-  const q = new URLSearchParams({ response_type: 'code', client_id: O.CLIENT_ID, redirect_uri: config.publicUrl() + CALLBACK, state, code_challenge: b64url(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256' });
-  page.redirect(res, '/login?' + q, [cookie(LOGIN_COOKIE, `${state}.${verifier}`, 600)]);
+  const q = new URLSearchParams({ response_type: 'code', client_id: O.CLIENT_ID, redirect_uri: config.publicUrl() + CALLBACK, state, code_challenge: b64url(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(another ? { prompt: 'login' } : {}) });
+  page.redirect(res, '/login?' + q, [...(another ? [cookie(COOKIE, '', 0)] : []), cookie(LOGIN_COOKIE, `${state}.${verifier}${device ? '.' + device : ''}`, 600)]);
 }
 function callback(req, res) {
-  const [state, verifier] = String(cookies(req)[named(LOGIN_COOKIE)] || '').split('.');
+  const [state, verifier, device] = String(cookies(req)[named(LOGIN_COOKIE)] || '').split('.');
   const clear = cookie(LOGIN_COOKIE, '', 0);
   const fail = text => page.send(res, 400, page.messagePage({ title: 'Signing in did not work', text, bad: true, links: [{ href: '/account', label: 'Try again' }] }), { cookies: [clear] });
   if (req.query.error) return fail(req.query.error === 'access_denied' ? 'The sign-in was cancelled.' : 'Something went wrong. Try again.');
@@ -60,14 +61,15 @@ function callback(req, res) {
   let tokens;
   try { tokens = O.token({ grant_type: 'authorization_code', client_id: O.CLIENT_ID, code: req.query.code, code_verifier: verifier, redirect_uri: config.publicUrl() + CALLBACK }); }
   catch (e) { if (!e.code) throw e; return fail('This sign-in was not started here, or it took too long.'); }
-  return back(res, '', [clear, cookie(COOKIE, tokens.access_token, tokens.expires_in)]);
+  return back(res, device ? '/device' + (require('./device-login').CODE.test(device) ? '?code=' + device : '') : '', [clear, cookie(COOKIE, tokens.access_token, tokens.expires_in)]);
 }
 
 // ---------- the sessions of an account ----------
 // one entry per sign-in: a refresh family (an Ember client, this page) or a session without one (the older sign-in routes)
 function sessionsOf(u, cur) {
   const out = new Map();
-  for (const r of db.all('SELECT family, MIN(created_at) AS created_at FROM refresh_tokens WHERE user_id = ? AND used_at IS NULL AND expires_at > ? GROUP BY family', u.id, now())) out.set('f:' + r.family, { key: 'f:' + r.family, created_at: r.created_at, last_used: r.created_at });
+  const nameOf = app => { try { const a = JSON.parse(app); return a?.device ? a.name : null; } catch { return null; } }; // (a device sign-in says which app it was for)
+  for (const r of db.all('SELECT family, MIN(created_at) AS created_at, MAX(app) AS app FROM refresh_tokens WHERE user_id = ? AND used_at IS NULL AND expires_at > ? GROUP BY family', u.id, now())) out.set('f:' + r.family, { key: 'f:' + r.family, created_at: r.created_at, last_used: r.created_at, app: nameOf(r.app) });
   for (const s of db.all('SELECT * FROM sessions WHERE user_id = ?', u.id)) {
     if (s.expires_at && s.expires_at <= now()) continue;
     const key = s.family ? 'f:' + s.family : 's:' + s.hash.slice(0, 24), e = out.get(key) || { key, created_at: s.created_at, last_used: 0 };
@@ -158,7 +160,7 @@ ${elsewhere ? `
   </section>
 
   <section aria-labelledby="h-sessions"><h2 id="h-sessions">Active sessions</h2>
-  ${sessionsOf(u, s).map(x => `<div class="row"><div><div>${x.current ? 'This page' : 'A signed-in client'}</div><div class="sub">Signed in ${esc(when(x.created_at))}, last used ${esc(when(x.last_used))}</div></div>${
+  ${sessionsOf(u, s).map(x => `<div class="row"><div><div>${x.current ? 'This page' : x.app ? `App: ${esc(x.app)}` : 'A signed-in client'}</div><div class="sub">Signed in ${esc(when(x.created_at))}, last used ${esc(when(x.last_used))}</div></div>${
     x.current ? '' : `<form method="post" action="/account/sessions/end">${hidden}<input type="hidden" name="key" value="${esc(x.key)}"><button class="btn small" type="submit">Sign out<span class="sub"> this session</span></button></form>`}</div>`).join('\n  ')}
   <div class="inline">
     <form method="post" action="/account/signout" class="grow">${hidden}<button class="btn full" type="submit">Sign out of this page</button></form>
@@ -216,4 +218,4 @@ function register(app) {
   post('/signout-all', (s, f, res) => { endAll(s.user); bye(res, 'Every session of your account was signed out, on every device.'); });
 }
 
-module.exports = { register, sessionsOf, csrfOf, _test: { COOKIE, render } };
+module.exports = { register, session, toLogin, sessionsOf, csrfOf, _test: { COOKIE, render } };

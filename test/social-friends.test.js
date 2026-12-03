@@ -172,7 +172,7 @@ test('profiles of accounts elsewhere are fetched over s2s and kept for ten minut
   // the s2s shape itself, asked by a homeserver nobody here is friends with: no presence
   const raw = await mockHs.s2s(baseB, 'GET', '/profile/' + enc(BOB));
   assert.equal(raw.status, 200);
-  assert.deepEqual(Object.keys(raw.body).sort(), ['avatar_url', 'banner_url', 'bio', 'color', 'display_name', 'handle', 'id', 'presence', 'pronouns', 'updated_at']);
+  assert.deepEqual(Object.keys(raw.body).sort(), ['avatar_url', 'banner_url', 'bio', 'color', 'display_name', 'fields', 'handle', 'id', 'presence', 'pronouns', 'updated_at']);
   assert.deepEqual(raw.body.presence, { status: 'offline' }); // bob is connected, but that is for his friends
 });
 

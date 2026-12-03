@@ -104,8 +104,8 @@ function setImage(me, kind, buffer) {
 // a moderator's reset (server-profile.js reset, Manage users): everything back to a plain account, and nothing follows Nookara any more
 function reset(u) {
   if (!auth.profileHere(u)) return false;
-  const s = stored(u);
-  if (!u.pfp && !Object.keys(s).length && u.display_name === u.username) return false;
+  const s = stored(u), hadFields = require('./profile-fields').clear(u.id);
+  if (!hadFields && !u.pfp && !Object.keys(s).length && u.display_name === u.username) return false;
   write(u, { display_name: u.username, pfp: null, data: {} });
   SP().dropFiles(u.pfp, s.banner);
   return true;
