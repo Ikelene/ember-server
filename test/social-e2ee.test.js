@@ -596,10 +596,22 @@ test('unencrypted DM messages: let in while someone has no keys, unless the home
   // edited as text again
   const e = await nokey.a.patch(`/api/v1/messages/${r.body.message.id}`, { message: 'nope!' });
   assert.equal(e.status, 200, JSON.stringify(e.body));
+  // everyone has keys: text only goes when it says it was chosen, and an edit of it the same way
+  const both = await bob.a.post('/api/v2/social/dms', { members: ['bea'] });
+  const bcid = both.body.dm.channel;
+  r = await post(bob, bcid, { message: 'plain by accident' });
+  assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', undefined]);
+  r = await post(bob, bcid, { message: 'plain on purpose', unencrypted: true });
+  assert.deepEqual([r.status, r.body.message?.body], [200, 'plain on purpose'], JSON.stringify(r.body));
+  const edit = b => bob.a.patch(`/api/v1/messages/${r.body.message.id}`, b);
+  assert.equal((await edit({ message: 'changed' })).body.error, 'e2ee_required');
+  assert.equal((await edit({ message: 'changed', unencrypted: true })).body.message?.body, 'changed');
   // the homeserver forces encryption: nothing unencrypted gets in
   const config = require('../src/config');
   config.update({ dms: { require_encryption: true } });
   r = await post(bob, cid, { message: 'and now?' });
+  assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', true]);
+  r = await post(bob, bcid, { message: 'and now?', unencrypted: true });
   assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', true]);
   config.update({ dms: { require_encryption: false } });
 });

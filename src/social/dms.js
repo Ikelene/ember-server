@@ -316,12 +316,15 @@ function read(me, rawId) {
   if (notHere(rawId)) {
     const row = pointer(me, rawId);
     db.run('UPDATE dm_pointers SET unread = 0, mention = 0 WHERE user_id = ? AND dm_id = ?', me.id, row.dm_id);
-    return { dm: pointerView(pointer(me, rawId)) };
+    const dm = pointerView(pointer(me, rawId));
+    if (row.unread || row.mention) gateway().pushToUser(me.id, { type: 'social_dm_update', dm }); // (their other clients clear it too)
+    return { dm };
   }
-  const c = hosted(rawId, me), ch = channelOf(c);
-  db.run('INSERT INTO read_state (user_id, channel_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)', me.id, ch.id, ch.last_message_id || 0);
+  const c = hosted(rawId, me);
+  require('../messages').markRead(channelOf(c).cid, me); // (tells their other clients)
   return { dm: view(c, me) };
 }
+const pushRead = (c, me) => gateway().pushToUser(me.id, { type: 'social_dm_update', dm: view(c, me) });
 // GET /api/v2/social/dms: the DMs hosted here that I am in, and (accounts of this homeserver) the pointers to the rest
 function list(me) {
   const here = db.all("SELECT c.* FROM communities c JOIN members m ON m.community_id = c.id WHERE c.kind = 'dm' AND m.user_id = ?", me.id).map(c => view(c, me));
@@ -450,4 +453,4 @@ function register(app) {
   });
 }
 
-module.exports = { register, start, stop, list, create, describe, view, idOf, isGroup, _test: { createLimit, setWindow(ms) { WINDOW = ms; }, flush } };
+module.exports = { register, start, stop, list, create, describe, view, pushRead, idOf, isGroup, _test: { createLimit, setWindow(ms) { WINDOW = ms; }, flush } };

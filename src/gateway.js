@@ -192,7 +192,7 @@ async function onFrame(sock, msg) {
       case 'chat_send': {
         const ctx = C().findChannel(msg.channel, me);
         const hide = st.hideClient || msg.hide_client === true; // (the message says nothing about the app it came from)
-        const message = await M().postMessage(me, ctx, msg.message, { replyTo: msg.reply_to, attachments: msg.attachments, signature: msg.signature, scopes: st.scopes, origin: hide ? null : st.origin, ua: hide ? null : st.ua, app: hide ? null : st.app, alias: msg.alias, sticker: msg.sticker, enc: msg.enc });
+        const message = await M().postMessage(me, ctx, msg.message, { replyTo: msg.reply_to, attachments: msg.attachments, signature: msg.signature, scopes: st.scopes, origin: hide ? null : st.origin, ua: hide ? null : st.ua, app: hide ? null : st.app, alias: msg.alias, sticker: msg.sticker, enc: msg.enc, unencrypted: msg.unencrypted });
         reply({ type: 'chat_ack', nonce: msg.nonce, message });
         break;
       }

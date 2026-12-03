@@ -363,11 +363,11 @@ function postWebhook(ctx, hook, { body, username, avatar, embeds, attachments })
 
 // ctx from C.findChannel. force skips the send/attach checks (interaction replies can post anywhere the bot is a member)
 // alias (bots only): { name, avatar_url } shows another name and picture on this message (see cleanAlias)
-async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc } = {}) {
+async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc, unencrypted } = {}) {
   const { ch, c, snap } = ctx;
   if (c.kind === 'dm') {
     // text (and files) without an envelope: an unencrypted DM message, while the homeserver lets them in (plainDm)
-    if ((enc === undefined || enc === null) && (given(text) || given(attachments)) && !given(embeds) && !given(components) && !given(sticker) && !given(alias) && !interaction) return postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app });
+    if ((enc === undefined || enc === null) && (given(text) || given(attachments)) && !given(embeds) && !given(components) && !given(sticker) && !given(alias) && !interaction) return postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app, unencrypted });
     return postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain: given(text) || given(attachments) || given(embeds) || given(components) || given(sticker) || given(signature) || given(alias) || !!interaction });
   }
   if (enc !== undefined && enc !== null) throw err('e2ee_not_here', 400);
@@ -437,8 +437,9 @@ async function postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain }) {
   return insertMessage(ctx, { userId: me.id, body: '', replyTo: reply, enc: clean, via: viaOf(origin, ua, app) });
 }
 // ---------- unencrypted DM messages ----------
-// A homeserver lets them in unless config dms.require_encryption is on, and only while someone in the DM has no keys
-// (once everyone has set up, messages have to be sealed: a client that didn't know gets e2ee_required and seals it).
+// A homeserver lets them in unless config dms.require_encryption is on. While someone in the DM has no keys, any text goes;
+// once everyone has set up it has to say `unencrypted: true`, the person's own choice (a client that only didn't know about
+// the keys gets e2ee_required and seals it).
 async function someoneWithoutKeys(c) {
   const keys = require('./social/keys');
   for (const u of db.all('SELECT u.* FROM users u JOIN members m ON m.user_id = u.id WHERE m.community_id = ?', c.id)) {
@@ -446,15 +447,15 @@ async function someoneWithoutKeys(c) {
   }
   return false;
 }
-async function plainDmAllowed(c) {
+async function plainDmAllowed(c, chosen = false) {
   if (config.get().dms?.require_encryption) throw err('e2ee_required', 400, { forced: true });
-  if (!(await someoneWithoutKeys(c))) throw err('e2ee_required', 400);
+  if (chosen !== true && !(await someoneWithoutKeys(c))) throw err('e2ee_required', 400);
 }
-async function postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app }) {
+async function postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app, unencrypted }) {
   const { ch, c, snap } = ctx;
   if (!snap.isMember(me.id)) throw err('not_a_member', 403);
   if (!snap.canPost(ch, me.id)) throw err('no_send_permission', 403);
-  await plainDmAllowed(c);
+  await plainDmAllowed(c, unencrypted);
   const body = normBody(text), atts = cleanAttachments(attachments);
   if (!body.trim() && !atts.length) throw err('empty_message');
   assertLength(c, text);
@@ -481,7 +482,7 @@ async function editPlainDm(r, me, ctx, enc, plain) {
   const { c, snap } = ctx;
   if (enc !== undefined && enc !== null) throw err('not_allowed', 403);
   if (!plain || typeof ctx.text !== 'string') throw err('invalid_edit', 400);
-  await plainDmAllowed(c);
+  await plainDmAllowed(c, ctx.unencrypted);
   assertLength(c, ctx.text);
   const body = normBody(ctx.text);
   if (!body.trim() && !r.attachments) throw err('empty_message');
@@ -492,9 +493,9 @@ async function editPlainDm(r, me, ctx, enc, plain) {
   return msg;
 }
 // undefined text/embeds/components/interaction/alias = keep them (alias: null clears it). silent skips the (edited) mark
-async function editMessage(id, me, text, { signature, scopes, embeds, components, interaction, silent, attachments, alias, enc } = {}) {
+async function editMessage(id, me, text, { signature, scopes, embeds, components, interaction, silent, attachments, alias, enc, unencrypted } = {}) {
   const { r, ch, c, snap } = messageCtx(id, me);
-  if (c.kind === 'dm') return editSealed(r, me, { ch, c, snap, text }, enc, given(text) || given(attachments) || given(embeds) || given(components) || given(signature) || given(alias));
+  if (c.kind === 'dm') return editSealed(r, me, { ch, c, snap, text, unencrypted }, enc, given(text) || given(attachments) || given(embeds) || given(components) || given(signature) || given(alias));
   if (enc !== undefined && enc !== null) throw err('e2ee_not_here', 400);
   if (Number(r.user_id) !== Number(me.id)) throw err('not_allowed', 403);
   const aliasRow = cleanAlias(me, alias);
@@ -723,7 +724,11 @@ function markRead(cid, me, id) {
   const before = db.get('SELECT last_read_id FROM read_state WHERE user_id = ? AND channel_id = ?', me.id, ch.id)?.last_read_id ?? -1;
   db.run('INSERT INTO read_state (user_id, channel_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)', me.id, ch.id, upto);
   // their other clients (another device, another tab) mark it read too
-  if (upto > Number(before)) gateway.pushToUser(me.id, { type: 'chat_read_sync', sid: c.sid, server: c.sid, channel: ch.cid, cid: ch.cid, id: String(upto) });
+  if (upto > Number(before)) {
+    gateway.pushToUser(me.id, { type: 'chat_read_sync', sid: c.sid, server: c.sid, channel: ch.cid, cid: ch.cid, id: String(upto) });
+    if (c.kind === 'dm') require('./social/dms').pushRead(c, me); // (the DM list's count)
+    require('./wake').onRead(me); // (a client that's asleep hears it from Nookara)
+  }
 }
 
 module.exports = {

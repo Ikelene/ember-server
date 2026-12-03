@@ -10,6 +10,9 @@ const auth = require('./auth');
 
 const TTL = 5 * 60e3;
 const subs = new Map(); // userId -> { until, pinged }
+const asleep = new Map(); // userId -> until when a client of theirs may still be asleep (kept when another one connects)
+const reads = new Set(); // userIds with a read ping on its way
+const READ_WAIT = 3000;
 const G = () => require('./gateway');
 
 function subscribe(user) {
@@ -17,6 +20,7 @@ function subscribe(user) {
   const id = Number(user.id), had = subs.get(id);
   const live = !!had && had.until > Date.now();
   subs.set(id, { until: Date.now() + TTL, pinged: live && had.pinged });
+  asleep.set(id, Date.now() + TTL);
   if (!live) G().peopleChanged(id); // (new, or one that had run out but wasn't swept yet)
   return { ok: true, ttl_ms: TTL, pings: !!user.nookara_id && available() };
 }
@@ -54,10 +58,24 @@ function onMessage(communityId, msg) {
   });
 }
 
+// they read something on one client: another one that's asleep still shows it as unread, so Nookara passes that on too. Reading
+// through a few channels is one ping. (read_ids, not user_ids: a Nookara that doesn't know it yet does nothing with them)
+function onRead(user) {
+  const id = Number(user?.id), until = asleep.get(id);
+  if (!until || until <= Date.now() || reads.has(id) || !user.nookara_id || !available()) return;
+  reads.add(id);
+  setTimeout(() => {
+    reads.delete(id);
+    require('./relay/client').call('POST', relayPath('/wake'), { user_ids: [], read_ids: [String(user.nookara_id)] })
+      .catch(e => { if (e.status !== 429 && e.code !== ERR.unreachable) console.error('[wake] relay', e.code || e.message); });
+  }, READ_WAIT).unref?.();
+}
+
 const sweep = setInterval(() => {
   const now = Date.now();
+  for (const [uid, until] of asleep) if (until <= now) asleep.delete(uid);
   for (const [uid, s] of subs) if (s.until <= now) { subs.delete(uid); G().peopleChanged(uid); }
 }, 30e3);
 sweep.unref?.();
 
-module.exports = { subscribe, end, active, available, onMessage, TTL, _subs: subs };
+module.exports = { subscribe, end, active, available, onMessage, onRead, TTL, READ_WAIT, _subs: subs };

@@ -70,6 +70,22 @@ test('only people Nookara reached count as pinged; nobody connected is pinged', 
   W.end(1); W.end(4);
 });
 
+test('reading somewhere tells a client that is asleep, once for a few channels', async t => {
+  calls.length = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  W.onRead({ id: 21, nookara_id: 31 }); // nothing asleep
+  t.mock.timers.tick(W.READ_WAIT);
+  assert.equal(calls.length, 0);
+  W.subscribe({ id: 21, nookara_id: 31 });
+  W.end(21); // (another client of theirs connected: the first is still asleep)
+  W.onRead({ id: 21, nookara_id: 31 }); W.onRead({ id: 21, nookara_id: 31 });
+  t.mock.timers.tick(W.READ_WAIT);
+  assert.deepEqual(calls.map(c => c.body), [{ user_ids: [], read_ids: ['31'] }]);
+  W.onRead({ id: 21, nookara_id: 31 });
+  t.mock.timers.tick(W.READ_WAIT);
+  assert.equal(calls.length, 2, 'reading again is told again');
+});
+
 test('nothing is sent when the server is not registered with Nookara', async () => {
   calls.length = 0; registered = false;
   W.subscribe({ id: 1, nookara_id: 11 });

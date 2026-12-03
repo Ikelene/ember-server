@@ -1265,7 +1265,9 @@ Connect to `ws(s)://INSTANCE/gateway`.
 - Messages: `chat_message`, `chat_message_update`, `chat_message_delete`, `chat_reactions`, `chat_typing`, `chat_pins_update`
 - `chat_read_sync { sid, server, channel, cid, id }` goes to your own sockets when you read a channel further (`chat_read` or `POST /channels/:cid/read`), from any client: the other ones mark it read up to `id`.
 - `hide_client: true` on `auth`, `chat_send` or `POST /channels/:cid/messages`: the person chose not to share which app they use. The message gets no `via`, and their connection shows in the connected-clients list (§7.1) only as `{ via: { hidden: true }, state, connected_at }`.
-- DMs hosted here (§4d) take unencrypted messages (`message` text, files) while someone in the DM has no keys, unless the homeserver's `dms.require_encryption` is on (admin settings; discovery says `dms: { require_encryption }`). Refused: `e2ee_required` (with `forced: true` when the setting is the reason).
+- DMs hosted here (§4d) take unencrypted messages (`message` text, files) while someone in the DM has no keys, unless the homeserver's `dms.require_encryption` is on (admin settings; discovery says `dms: { require_encryption, choose_unencrypted }`). Refused: `e2ee_required` (with `forced: true` when the setting is the reason).
+- Once everyone in the DM has keys, an unencrypted message (or an edit of one) needs `unencrypted: true` next to its text, on `chat_send`, `POST /channels/:cid/messages` and `PATCH /messages/:id`. Send it only when the person chose to chat unencrypted; discovery's `dms.choose_unencrypted` says the server takes it.
+- Reading a DM also sends your other sockets `social_dm_update` with its new `unread`.
 - Server and roles: `chat_server_update`, `chat_server_removed`, `chat_roles_update`, `chat_perms_changed`
 - Channels and members: `chat_channels_update`, `chat_member_update`, `chat_members_stale`, `chat_emojis_update`, `chat_stickers_update`
 - Identity: `chat_identity_update`
@@ -1331,7 +1333,7 @@ Older clients ignore all of this; an instance without it answers the REST route 
 
 Servers that advertise `features.member_presence` say who is here: a person's member `presence` is `"online"` while they have a socket open to this server, or a fresh sleep sign-up (below), else `"offline"`; their communities get `chat_presence` when that changes (settled 2 s, as for bots in §14).
 
-Servers that advertise `features.wake` let a client close its socket to save data without looking gone. Before closing, the client calls `POST /api/v1/wake` (any session; answers `{ ok, ttl_ms, pings }`) and renews it well inside `ttl_ms` (5 minutes) for as long as it wants to stay reachable. While the sign-up is fresh the person counts as here (above), and the first new message they can see sends one ping for them through Nookara (§12.12); `pings: false` means this server can't send them (not registered with Nookara, or a local account). One ping per sign-up: nothing more until the person connects again, which ends the sign-up (so does `DELETE /api/v1/wake`). A client that stops renewing is gone once `ttl_ms` passes.
+Servers that advertise `features.wake` let a client close its socket to save data without looking gone. Before closing, the client calls `POST /api/v1/wake` (any session; answers `{ ok, ttl_ms, pings }`) and renews it well inside `ttl_ms` (5 minutes) for as long as it wants to stay reachable. While the sign-up is fresh the person counts as here (above), and the first new message they can see sends one ping for them through Nookara (§12.12); `pings: false` means this server can't send them (not registered with Nookara, or a local account). One ping per sign-up: nothing more until the person connects again, which ends the sign-up (so does `DELETE /api/v1/wake`). A client that stops renewing is gone once `ttl_ms` passes. When the person reads something here on another client while one of theirs is asleep, Nookara passes that on as well (`instance_read`, §12.12), so the sleeping one can look again and stop showing it as unread.
 
 ## 8. Message signing
 
@@ -1605,6 +1607,8 @@ Nookara staff can ban an instance by key (`ik_…`) or by url host (`chat.exampl
 ### 12.12 `POST /bonfire/relay/wake`
 
 `{ user_ids: [nookara user id, ...] }` (at most 200): people signed up for wake pings (§7.2) have something new on this instance. Nookara checks each person has this instance in their list (muted ones too: a ping is not a notification) and sends `{ "type": "instance_wake", "instance": "<instance origin>" }` to their open Nookara sockets; clients mark the instance unread. Nothing is stored, pushed or emailed. Answers `{ ok, delivered, delivered_ids }`: the instance treats only `delivered_ids` as pinged, so someone whose client couldn't be reached gets the next message's ping.
+
+`read_ids: [nookara user id, ...]` (optional, same limit): these people read something on this instance. Their open Nookara sockets get `{ "type": "instance_read", "instance": "<instance origin>" }`; a client where the instance is asleep and shown as unread connects for a moment to see what is left.
 
 ### 12.13 `POST /bonfire/relay/notice`
 

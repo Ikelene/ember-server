@@ -139,6 +139,9 @@ test('the member from the other homeserver reads and writes in the DM through it
   assert.equal(hist.status, 200);
   assert.deepEqual(hist.body.messages.at(-1).enc, r.body.message.enc);
   assert.equal((await bob.a.post(`/api/v2/social/dms/${enc(one.id)}/read`)).body.dm.unread, 0);
+  // his other clients hear that he read it: the channel, and the DM list's count
+  assert.equal((await bobWs.waitFor(f => f.type === 'chat_read_sync' && f.cid === cid)).id, r.body.message.id);
+  await bobWs.waitFor(f => f.type === 'social_dm_update' && f.dm.id === one.id && f.dm.unread === 0);
   // her gateway connection on B hears the DM like any channel
   const alWs = await wsClient(baseB).login(al.session); sockets.push(alWs);
   const hi = (await say(bob, cid, 'hi alice')).body.message;
