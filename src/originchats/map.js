@@ -10,7 +10,7 @@ const { P } = perms;
 const { canonNookara, numberOf, idOfNumber } = require('../util');
 const C = () => require('../communities');
 
-const ROTUR = 'rotur.dev';
+const ROTUR = 'rotur.dev', PROFILE = 'ember-profile:';
 const str = v => (typeof v === 'string' ? v : '');
 const http = u => (/^https?:\/\//i.test(str(u)) ? u : null);
 const sec = ms => (Number(ms) || 0) / 1000;
@@ -97,7 +97,8 @@ class Space {
   }
 
   // ---------- members ----------
-  // u: a users row. statusOf(u) -> { status, text }
+  // u: a users row. statusOf(u) -> { status, text }. cracked is their word for an account that isn't Rotur's: their app asks Rotur
+  // for everybody else's profile. The address of ours (profile.js) is filled in on the way out, it differs by connection
   user(u, statusOf) {
     const name = nameOf(u), v = C().memberView(this.snap, u), shown = v.display_name || '';
     const pfp = http(v.profile?.pfp) || http(u.pfp), home = homeOf(u.principal);
@@ -106,7 +107,7 @@ class Space {
     return {
       id: idOf(u.principal), username: name, nickname: nick, roles: this.rolesOf(u.id), color: this.ordered.find(r => r.color && this.snap.roleIds(u.id).has(r.id))?.color || null,
       ...(pfp ? { pfp, pfp_url: pfp } : {}), home_server: `https://${home}`,
-      ...(u.nookara_id ? { profile: `${canonNookara(config.get().nookara_url)}/ember/originchats/users/${u.nookara_id}` } : {}),
+      cracked: home !== ROTUR, ...(home !== ROTUR ? { profile: `${PROFILE}${require('./profile').path(u)}` } : {}),
       ...(u.kind === 'bot' ? { bot: true } : {}), clients: [], devices: [], status: statusOf(u),
     };
   }
@@ -301,6 +302,7 @@ const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PATH = String.raw`\/(?:uploads|assets)\/[^\s"\\<>()]+?`, PICTURE = String.raw`\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov)(?![\w.-])`;
 const nookaraHosts = () => String.raw`(?:(?:cdn|e-[a-z0-9-]{1,40})\.)?${esc(nookaraHost())}`;
 function filesOut(json, place) {
+  json = json.replaceAll(`"${PROFILE}/`, `"${place.base}/`);
   if (place.address.includes('/')) return json;
   return json.replaceAll(`${new URL(config.publicUrl()).origin}/uploads/`, `${place.base}/uploads/`)
     .replace(new RegExp(`https://(${nookaraHosts()})(${PATH}${PICTURE})`, 'gi'), (all, host, path) => `${place.base}/picture/${host.toLowerCase()}${path}`);

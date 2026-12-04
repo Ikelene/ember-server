@@ -152,6 +152,12 @@ function handleHttp(a, req, res, pathname) {
     if (!m[2]) return go(`https://originchats.com/invite/${encodeURIComponent(place.address)}/${encodeURIComponent(m[1])}`);
     return send(200, { valid: !!inv, code: inv?.code || m[1], ...(inv ? { expires_at: inv.expires_at ? M.sec(inv.expires_at) : null } : { reason: 'invite_invalid' }), server: info() });
   }
+  const who = require('./profile').userAt(place.path);
+  if (who) {
+    if (!C().snapOf(c).isMember(who.id)) return send(404, { error: 'not_found' });
+    require('./profile').of(c, who, place).then(v => send(200, v), e => { console.error('[originchats] profile', e.stack || e.message); send(500, { error: 'server_error' }); });
+    return true;
+  }
   const pic = M.pictureAt(place.path);
   if (pic) return go(pic);
   if (place.path.startsWith('/emojis/')) return require('../uploads').serveEmoji(req, res, place.path) || send(404, { error: 'not_found' });

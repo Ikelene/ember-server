@@ -92,7 +92,7 @@ for `application_required` send `{ "cmd": "application_submit", "message": "..."
 - Rotur people keep their normal name and id
 - everyone else is `name~home`, and their id is `<id>~<home>`. so `nat~nookara.cc`, `jake~chat.example.org`
 - everyone has a `home_server` like `https://nookara.cc`, so your home server icon shows up
-- Nookara people also have a `profile` link, same format as the one your servers already use
+- everyone who isn't Rotur has `cracked: true` and a `profile` link on the server's own address, same format as the ones your servers already use. it has `display_name`, `pfp`, `banner`, `bio`, `pronouns` and `created`
 - `nickname` is their display name, or just their name without the `~home` part, so your member list stays clean
 - channels go by name in OC, but Ember can have two with the same name. the newer one gets a bit of its id on the end, like `general-4f2a`. `display_name` is always the real name
 

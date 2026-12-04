@@ -386,6 +386,14 @@ test('a name of its own for every server, and no other name counts', async () =>
   // people from elsewhere are called their plain name in its lists
   const olive = (await c.ask({ cmd: 'users_list' })).users.find(u => /^olive~/.test(u.username));
   assert.equal(olive.nickname, 'olive');
+  // ... and have a profile their app may read: it asks Rotur for everybody who isn't `cracked`
+  assert.equal(olive.cracked, true);
+  assert.ok(olive.profile.startsWith(`${at}/profile/`), olive.profile);
+  await owner.patch('/api/v1/me/profile', { bio: 'I grow **trees**', pronouns: 'she/her' });
+  const card = await new Promise((ok, no) => http.get(`http://${host}${olive.profile.slice(at.length)}`, { headers: { Host: `oc-${cove.slug}.example.test` } }, r => { let b = ''; r.on('data', d => { b += d; }).on('end', () => ok(JSON.parse(b))); }).on('error', no));
+  assert.deepEqual([card.username, card.display_name, card.bio, card.pronouns], [olive.username, 'olive', 'I grow **trees**', 'she/her']);
+  assert.equal((await get(`${olive.profile.slice(at.length, -1)}${olive.profile.endsWith('A') ? 'B' : 'A'}`))[0], 404);
+  assert.deepEqual([c.ready.user.cracked, c.ready.user.profile], [false, undefined]);
   await gone(c);
   // a server of somebody else that passes connections on to here gets no key for its own address
   assert.equal(await fails(connect(host, { headers: { Host: `oc-${cove.slug}.evil.test` } })) !== null, true);
