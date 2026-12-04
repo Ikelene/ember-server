@@ -44,7 +44,14 @@ test('setup: alice owns Camp (a sticker + an emoji), bob is a member', async () 
   sid = (await alice.a.post('/api/v1/servers', { name: 'Camp', join_policy: 'open' })).body.server.sid;
   await bob.a.post(`/api/v1/servers/${sid}/join`);
   assert.equal((await up(alice, 'stickers', PNG, 'wave')).status, 200);
-  assert.equal((await up(alice, 'emojis', PNG, 'wave')).status, 200);
+  const wave = await up(alice, 'emojis', PNG, 'wave');
+  assert.equal(wave.status, 200);
+  // its picture at /emojis/<name>-<eid>, signed out (PROTOCOL 6.1.2: <emoji:host/id> on originChats servers)
+  for (const id of [wave.body.emoji.eid, `wave-${wave.body.emoji.eid}`]) {
+    const r = await fetch(`${base}/emojis/${id}`);
+    assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/png'); assert.equal(r.headers.get('access-control-allow-origin'), '*');
+  }
+  for (const id of ['e9999999999', '..%2f..%2fconfig.json', 'x']) assert.equal((await fetch(`${base}/emojis/${id}`)).status, 404, id);
 });
 
 test('cloning is on by default and every view says so', async () => {

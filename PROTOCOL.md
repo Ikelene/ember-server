@@ -145,6 +145,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
 - `registration` applies only to local mode.
 - `accounts` and `login` are the homeserver's account settings and where to sign in (§4a); `login` is only there when accounts are hosted here. `accounts_mode` and `registration` stay for old clients.
 - `features.signing` is false in local mode. `features.youtube` is true only when the optional yt-dlp player works (§15).
+- `features.emoji_links`: this homeserver answers `GET /emojis/<eid>` (§6.1.2).
 - `features.minecraft` is always true (the Ember Link game gateway, §18); `features.bridges` says which bridge bots the owner has configured (§16; CloudLink needs none, §17).
 - `protocol` stays `1` for old clients; `protocol_version: 2` says the homeserver hosts many servers (§5a).
 - `homeserver` is the homeserver itself: its `domain` (the part after `@` in a server address) and its own `name` / `description` / `icon_url` (the same values as the top-level ones).
@@ -1046,6 +1047,10 @@ A locked channel always needs Manage messages. `can_post` in `GET /servers/:sid`
 Message history/pins/search and `chat_reactions.reactions` return `{ emoji, count, users, user_ids }`. For custom reactions, `emoji` is always the stable key `c:<eid>`, with additional `{ emoji_id: <eid>, name, url, animated }`. `users` and `user_ids` contain the first 25 usernames/principals in reaction order. `GET /api/v1/messages/:id/reactions` returns everyone (up to 1000 per emoji) as `{ reactions: [{ emoji, count, users: [person] }] }` (same emoji keys and order; each person is the author shape: `id`, `kind`, `username`, `display_name`, `pfp`, `velora_id`), for anyone who can see the message. `chat_reactions.emoji` uses the same stable key. Render custom `url` as an image with `:name:` as its tooltip. A deleted emoji has `url: null` and a stored name fallback: show `:name:` and allow DELETE by stable key. Renaming never splits counts or prevents removal. Historical name-bearing storage tokens remain readable and exports keep their name snapshot; import remaps tokens to the imported emoji IDs. Unicode reactions and starboard behavior are unchanged.
 
 **Starboard.** The ⭐ reaction is the vote. When a message in a watched channel reaches `min` stars it is added to the board and stays (only deleting the message or channel removes it). `GET /channels/:cid/starboard` → `{ recent: [message + { channel_name, starred_at, stars, starred }], more, top, throwback, total, min, watching }`; `?before=<starred_at>` pages back and returns only `{ recent, more }`. Entries from channels you cannot see are left out.
+
+### 6.1.2 Emoji links
+
+`GET /emojis/:id` (not under `/api`, no sign-in) is the picture of a custom emoji. `:id` is the `eid`, or `<name>-<eid>`; the name is only there for people to read, and an extension may follow. 404 when there is no such emoji. This is the address originChats clients make out of `<emoji:host/id>`, so an emoji of this homeserver can be written as `<emoji:HOST/blobcat-e0123456789>` on an originChats server. Servers that answer it say `features.emoji_links: true`.
 
 ### 6.1.1 Stickers
 

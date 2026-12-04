@@ -22,6 +22,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
 
   const app = new App({ trustProxy: env('TRUST_PROXY') === '1' });
   app.fallback((req, res, pathname) => (pathname.startsWith('/uploads/') && (req.method === 'GET' || req.method === 'HEAD') ? uploads.serve(req, res) : false));
+  app.fallback((req, res, pathname) => (pathname.startsWith('/emojis/') && (req.method === 'GET' || req.method === 'HEAD') ? uploads.serveEmoji(req, res, pathname) : false));
   const doRestart = restart || (() => {
     gateway.broadcastAll({ type: 'instance_restarting' });
     gateway.closeAll(4010, 'instance_restarting');

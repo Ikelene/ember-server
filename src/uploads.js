@@ -372,9 +372,15 @@ function readForm(req, { maxBytes = 8 * 1024 * 1024, maxFiles = 10, maxTotal = M
 }
 
 // GET /uploads/*  (with Range support so video / audio can seek)
-function serve(req, res) {
-  let rel;
-  try { rel = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice('/uploads/'.length)); } catch { return false; }
+// GET /emojis/<eid> (or <name>-<eid>, with or without an extension): the address originChats clients make out of <emoji:server/id> (PROTOCOL 6.1.2)
+const EMOJI_LINK = /^\/emojis\/(?:[A-Za-z0-9_]{1,32}-)?(e[0-9a-f]{10})(?:\.[a-z]{3,4})?$/;
+function serveEmoji(req, res, pathname) {
+  const eid = EMOJI_LINK.exec(pathname)?.[1];
+  const ext = eid && ['png', 'gif', 'webp', 'jpg'].find(x => fs.existsSync(path.join(root(), 'emojis', `${eid}.${x}`)));
+  return ext ? serve(req, res, `emojis/${eid}.${ext}`) : false;
+}
+function serve(req, res, rel) {
+  if (!rel) try { rel = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice('/uploads/'.length)); } catch { return false; }
   const abs = path.resolve(root(), rel);
   if (!abs.startsWith(path.resolve(root()) + path.sep) || rel.includes('\0')) return false;
   let st; try { st = fs.statSync(abs); } catch { return false; }
@@ -397,4 +403,4 @@ function serve(req, res) {
   return true;
 }
 
-module.exports = { kindOf, beforeUpload, acceptUpload, answerPatiently, sweepExpired, startExpiry, stopExpiry, storageUsed, sniff, stripJpegExif, dimensions, storeUpload, saveImage, saveEmoji, saveSticker, removeFiles, readMultipart, readForm, serve, writeStored, root, safeExt };
+module.exports = { serveEmoji, kindOf, beforeUpload, acceptUpload, answerPatiently, sweepExpired, startExpiry, stopExpiry, storageUsed, sniff, stripJpegExif, dimensions, storeUpload, saveImage, saveEmoji, saveSticker, removeFiles, readMultipart, readForm, serve, writeStored, root, safeExt };
