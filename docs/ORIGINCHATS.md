@@ -92,7 +92,7 @@ for `application_required` send `{ "cmd": "application_submit", "message": "..."
 - Rotur people keep their normal name and id
 - everyone else is `name~home`, and their id is `<id>~<home>`. so `nat~nookara.cc`, `jake~chat.example.org`
 - everyone has a `home_server` like `https://nookara.cc`, so your home server icon shows up
-- everyone who isn't Rotur has `cracked: true` and a `profile` link on the server's own address, same format as the ones your servers already use. it has `display_name`, `pfp`, `banner`, `bio`, `pronouns` and `created`
+- everyone who isn't Rotur has `cracked: true` and a `profile` link on the server's own address, same format as the ones your servers already use. it has `display_name`, `pfp`, `banner`, `bio`, `pronouns` and `created`. your app doesn't draw the `banner` yet (see the wishlist)
 - `nickname` is their display name, or just their name without the `~home` part, so your member list stays clean
 - channels go by name in OC, but Ember can have two with the same name. the newer one gets a bit of its id on the end, like `general-4f2a`. `display_name` is always the real name
 
@@ -163,10 +163,11 @@ things Ember hides on OC servers because they can't work there: push notificatio
 none of this is needed, everything above works without it. in order of how nice it would be:
 
 1. **`nookara.cc` in `TRUSTED_DOMAINS`** (`src/lib/media/media-utils.ts`). one line, and Nookara people's pictures and links load everywhere in OC, not just on our servers
-2. **opening our invite links in OC.** if someone pastes a link to an Ember server, OC could offer to add it. we'd have to give you a way to look up the OC address from the link, which doesn't exist yet, so tell us if you want it
-3. **addresses with a port or a path** (`chat.example.org/oc/cove`) in invite links, `<emoji:...>` and `<sticker:...>`. right now only a plain domain works there. this is for people who host their own Ember server and only have one domain
-4. **emoji and sticker ids that aren't just numbers.** then nobody has to convert ids
-5. **Ember servers in your discover page**, if you want them there
+2. **banners on profile cards.** your app already gets the banner from our `profile` link and hands it to the card, but `bannerImageSrc` in rotur/ui (`src/profile/ProfileBits.tsx`) drops it for everyone with `cracked: true`. changing `if (user.cracked) return null;` to `if (user.cracked) return srcOverride || null;` should do it
+3. **opening our invite links in OC.** if someone pastes a link to an Ember server, OC could offer to add it. we'd have to give you a way to look up the OC address from the link, which doesn't exist yet, so tell us if you want it
+4. **addresses with a port or a path** (`chat.example.org/oc/cove`) in invite links, `<emoji:...>` and `<sticker:...>`. right now only a plain domain works there. this is for people who host their own Ember server and only have one domain
+5. **emoji and sticker ids that aren't just numbers.** then nobody has to convert ids
+6. **Ember servers in your discover page**, if you want them there
 
 you don't need a special version of the app for any of this. the normal one already works.
 
