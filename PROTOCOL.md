@@ -151,7 +151,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
 - `communities` are the **listed** servers only; `communities_count` counts all of them.
 - `creation: { mode, per_account, request_url? }`: who may create a server here (`admins` / `allowlist` / `request` / `anyone`) and how many one account may own (`null` = no cap), so a client can hide homeservers its user cannot create on. With `request`, `request_url` is where to ask (§5a). `403 creation_limit` carries `{ limit, used }`.
 - `jwks_uri` and `federation`: cross-homeserver sign-in (§4b).
-- `community` is for protocol 1 clients, which know one server per instance: the only server when there is exactly one (listed or not), else the oldest listed one, else the oldest, or `null` when there is none.
+- `community` is for protocol 1 clients, which know one server per instance: the only server when there is exactly one (listed or not), else the oldest listed one, else `null`. With several servers and none listed it is `null` too (`communities_count` says there are some): an unlisted server is not shown to everyone.
 - `name` / `description` / `icon_url` are the homeserver's own; a server has its own (they are no longer mirrored).
 - `instance_key` / `instance_id` are the instance's relay key (§12.1). Nookara reads them here to check that a registering key controls the url.
 - `features.voice` is true when voice works: the instance's own Cloudflare keys, or Nookara's voice broker while registered and under its cap (§10).

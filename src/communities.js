@@ -354,9 +354,10 @@ function resolveAddress(address) {
 // the discovery document's view of a server
 const discoveryView = c => ({ sid: c.sid, slug: c.slug, address: addressOf(c), name: c.name, icon_url: c.icon_url || null, description: c.description, member_count: memberCount(c.id), join_policy: c.join_policy });
 const listedCommunities = () => db.all("SELECT * FROM communities WHERE listed = 1 AND kind = 'server' ORDER BY id");
-// discovery `community` (protocol 1 clients know one per instance): the only one, else the oldest listed one, else the oldest
+// discovery `community` (protocol 1 clients know one per instance): the only one, else the oldest listed one.
+// With several and none listed there is none: an unlisted server's name is not for everyone
 function discoveryCommunity() {
-  const c = communityCount() === 1 ? db.get("SELECT * FROM communities WHERE kind = 'server'") : listedCommunities()[0] || db.get("SELECT * FROM communities WHERE kind = 'server' ORDER BY id LIMIT 1");
+  const c = communityCount() === 1 ? db.get("SELECT * FROM communities WHERE kind = 'server'") : listedCommunities()[0];
   return c ? discoveryView(c) : null;
 }
 const directoryPoke = () => { try { require('./relay/directory').poke(); } catch { /* relays off */ } };

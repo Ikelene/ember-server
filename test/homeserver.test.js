@@ -198,7 +198,7 @@ test('resolve: slug@domain or the slug alone, listed servers only; the domain is
 test('discovery and /discover: the listed servers, and one `community` for old clients', async () => {
   let d = await disco();
   assert.equal(d.communities_count, 2); assert.deepEqual(d.communities, []);
-  assert.equal(d.community.sid, A.sid); // none listed: the oldest
+  assert.equal(d.community, null); // none listed: an unlisted server isn't shown
   assert.deepEqual((await dave.a.get('/api/v1/discover')).body.servers, []);
   assert.deepEqual((await bob.a.get('/api/v1/discover')).body.servers.map(s => [s.sid, s.joined]), [[B.sid, true]]); // yours, listed or not
 

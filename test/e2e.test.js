@@ -183,7 +183,7 @@ test('a second server: admins may create it, others not by default; discovery sh
   assert.equal(denied.status, 403); assert.equal(denied.body.error, 'forbidden');
   const two = (await api(base).get('/.well-known/ember')).body;
   assert.equal(two.communities_count, 2);
-  assert.equal(two.community.sid, sid); // protocol 1 clients: none listed, so the oldest
+  assert.equal(two.community, null); // several, none listed: an unlisted one isn't shown
   assert.deepEqual(two.communities, []); // only listed servers are named
   assert.equal((await alice.a.del(`/api/v1/servers/${again.body.server.sid}`)).status, 200);
   const d = (await api(base).get('/.well-known/ember')).body;

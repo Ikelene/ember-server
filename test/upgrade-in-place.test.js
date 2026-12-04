@@ -100,6 +100,7 @@ test('a protocol 1 client that names no server: fine with one, a clear sid_requi
   assert.equal((await alice.post('/api/v1/servers', { name: 'Second Camp' })).status, 200);
   const r = await alice.get('/api/v1/instance/backups');
   assert.deepEqual([r.status, r.body.error], [400, 'sid_required']);
-  // and the discovery document still has `community` (the first server) for them
-  assert.equal((await api(base).get('/.well-known/ember')).body.community.sid, fx.server.sid);
+  // and the discovery document names none for them: neither is listed, and an unlisted server isn't shown to everyone
+  const d = (await api(base).get('/.well-known/ember')).body;
+  assert.deepEqual([d.community, d.communities_count], [null, 2]);
 });
