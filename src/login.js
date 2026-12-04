@@ -11,6 +11,7 @@ const AS = require('./account-settings');
 const O = require('./oauth');
 const REG = require('./registration');
 const P = require('./login-providers');
+const rotur = require('./rotur');
 const page = require('./login-page');
 const safe = require('./safe-http');
 const { err, b64url, safeEqual, limiter, now, log } = require('./util');
@@ -155,6 +156,11 @@ async function startMethod(req, res) {
   const oops = code => (a ? showLogin(req, res, a, { error: code }, 400) : showError(res, 400, 'Linking did not work', page.message(code)));
   let m = P.method(id);
   if (!m || m.kind === 'password' || config.mode() !== 'local') return oops('unknown_method');
+  if (m.kind === 'rotur') {
+    if (!a || !rotur.allowed()) return oops('unknown_method');
+    const state = P.remember(m, { ...ctx, bind: c.token }), pg = rotur.startPage(state, `${P.callbackUrl(id)}?sign_in=${state}`);
+    return page.send(res, 200, pg.html, { cookies: c.set, csp: pg.csp });
+  }
   try { m = await P.ready(m); } catch (e) { log(`[login] ${id}: ${e.extra?.message || e.message}`); return oops('provider_failed'); }
   page.redirect(res, P.start(m, { ...ctx, bind: c.token }), c.set);
 }
@@ -165,10 +171,38 @@ function linkDone(res, s, error) {
   return page.send(res, 200, page.messagePage({ title: 'Login linked', text: 'You can now sign in this way. You can close this page.' }));
 }
 
+const expired = res => showError(res, 400, 'This sign-in has expired', 'It was not started here, or it took too long. Go back to the app and sign in again.');
+// back from rotur.dev: the page whose script turns the token in the fragment into a validator and posts it (roturAnswer)
+function roturBack(req, res) {
+  const id = req.params.id, state = req.query.sign_in, s = P.peek(state, id), a = s?.authz ? O.parseAuthz(s.authz) : null;
+  if (!a?.ok || !boundHere(req, s.bind)) return expired(res);
+  const pg = rotur.backPage({ id, state, csrf: s.bind, formTo: a.redirect.origin });
+  return page.send(res, 200, pg.html, { csp: pg.csp });
+}
+async function roturAnswer(req, res) {
+  const id = req.params.id, b = req.body || {};
+  if (!startLimit.hit(req.ip)) return showError(res, 429, 'Too many tries', page.message('rate_limited'));
+  if (P.method(id)?.kind !== 'rotur' || !csrfOk(req, b.csrf)) return expired(res);
+  const s = P.take(b.state, id), a = s?.authz && boundHere(req, s.bind) ? O.parseAuthz(s.authz) : null;
+  if (!a?.ok) return expired(res);
+  const oops = (code, status = 400) => showLogin(req, res, a, { error: code }, status);
+  if (!rotur.allowed()) return oops('unknown_method');
+  if (b.error || !b.validator) return oops(rotur.errorOf(b.error));
+  let user;
+  try { user = require('./federation/remote').admit(await rotur.check(b.state, b.validator), rotur.DOMAIN); }
+  catch (e) {
+    if (e.login) { log(`[login] ${id}: ${e.login} (${e.why})`); return oops(e.login); }
+    if (!e.code) throw e;
+    return oops(e.code, e.status);
+  }
+  return finish(res, user, a);
+}
+
 async function callback(req, res) {
   const id = req.params.id, q = req.query;
+  if (P.method(id)?.kind === 'rotur') return roturBack(req, res);
   const s = P.take(q.state, id);
-  if (!s) return showError(res, 400, 'This sign-in has expired', 'It was not started here, or it took too long. Go back to the app and sign in again.');
+  if (!s) return expired(res);
   // started in this browser? (a callback address someone else got from their provider, sent to you, would sign you in as
   // them or link their login to your account)
   if (!boundHere(req, s.bind)) return showError(res, 400, 'This sign-in was started somewhere else', 'Go back to the app and sign in again from this browser.');
@@ -229,7 +263,7 @@ async function callback(req, res) {
 function logins(u) {
   const links = db.all('SELECT * FROM login_links WHERE user_id = ?', u.id);
   return {
-    logins: config.get().accounts.login_methods.map(m => {
+    logins: config.get().accounts.login_methods.filter(m => m.kind !== 'rotur').map(m => { // (a rotur account is an account of its own)
       const l = links.find(x => x.method_id === m.id);
       const linked = m.kind === 'password' ? !!u.password_hash : (m.kind === 'nookara' && u.kind === KIND_NOOKARA) || !!l;
       return { id: m.id, kind: m.kind, name: m.name, enabled: m.enabled, linked, ...(l ? { email: l.email, created_at: l.created_at } : {}) };
@@ -251,7 +285,7 @@ function unlink(u, id) {
 function linkTicket(u, id, returnTo) {
   const m = P.method(id);
   if (!m || m.kind === 'password' || u.kind !== 'local') throw err('unknown_method', 404);
-  if (m.kind === 'nookara' && config.nookaraIdentity()) throw err('not_linkable', 400); // a Nookara login is a v: account of its own
+  if (m.kind === 'rotur' || (m.kind === 'nookara' && config.nookaraIdentity())) throw err('not_linkable', 400); // those logins are accounts of their own
   let back = null;
   if (returnTo !== undefined && returnTo !== null && returnTo !== '') {
     let x; try { x = new URL(String(returnTo)); } catch { throw err('invalid_return_to'); }
@@ -271,7 +305,7 @@ function adminView() {
     ember_clients: cfg.ember_clients,
     login_methods: a.login_methods.map(m => {
       const r = AS.resolve(m, cfg), { oidc, discovered_for, ...out } = r;
-      if (m.kind === 'password') return out;
+      if (m.kind === 'password' || m.kind === 'rotur') return out;
       return { ...out, client_secret: AS.mask(m.client_secret), callback_url: P.callbackUrl(m.id) };
     }),
     // the older setting these stand for; switching between hosting accounts and not needs a restart
@@ -320,6 +354,7 @@ function register(app) {
   app.get('/login/start/:id', { auth: false }, startMethod);
   app.post('/login/start/:id', { auth: false, form: true }, startMethod);
   app.get('/login/callback/:id', { auth: false }, callback);
+  app.post('/login/callback/:id', { auth: false, form: true }, roturAnswer);
   app.post('/login/link/:id', req => linkTicket(req.user, req.params.id, req.body?.return_to));
 
   app.post('/api/v2/auth/token', { auth: false, form: true }, req => {

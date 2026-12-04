@@ -51,6 +51,8 @@ const mine = me => {
   return me;
 };
 
+const rotur = () => require('../rotur');
+
 // ---------- what was fetched from other homeservers ----------
 const cached = (kind, id) => { const r = db.get('SELECT body, fetched_at FROM social_cache WHERE kind = ? AND id = ?', kind, id); if (!r) return null; try { return { body: JSON.parse(r.body), at: r.fetched_at }; } catch { return null; } };
 const remember = (kind, id, body) => db.run('INSERT INTO social_cache (kind, id, body, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT(kind, id) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at', kind, id, JSON.stringify(body), now());
@@ -144,12 +146,19 @@ function cleanProfile(o, id) {
 const remotePresence = new Map();
 const notePresence = (id, status) => { if (remotePresence.size > 100000) remotePresence.clear(); remotePresence.set(id, { status, at: now() }); };
 const withPresence = (p, at) => { const r = remotePresence.get(p.id); return r && r.at >= (at || 0) ? { ...p, presence: { ...(p.presence || {}), status: r.status } } : p; };
+// a rotur account has no homeserver to ask: what rotur shows everyone (only of someone who signed in here)
+async function roturProfile(id) {
+  const u = auth.userByPrincipal(id);
+  if (!u) throw err('user_not_found', 404);
+  const p = await rotur().publicProfile(R.parseSub(id).id);
+  return { ...snippetOf(u), ...(p?.name ? { display_name: p.name } : {}), ...(p?.picture ? { avatar_url: p.picture } : {}), bio: p?.bio || null, pronouns: p?.pronouns || null, banner_url: p?.banner || null, color: null, presence: { status: 'offline' }, updated_at: null, fields: [] };
+}
 async function profile(id, { fresh = false } = {}) {
   const hit = cached('profile', id);
   if (hit && !fresh && now() - hit.at < CACHE_TTL) return withPresence(hit.body, hit.at);
   const domain = R.parseSub(id).domain;
   try {
-    const p = cleanProfile(await s2s.call(domain, 'GET', '/profile/' + encodeURIComponent(id)), id);
+    const p = rotur().is(domain) ? await roturProfile(id) : cleanProfile(await s2s.call(domain, 'GET', '/profile/' + encodeURIComponent(id)), id);
     if (!p) throw err('homeserver_unreachable', 502, { domain, reason: 'bad_profile' });
     remember('profile', id, p);
     remember('user', id, { id: p.id, handle: p.handle, display_name: p.display_name, avatar_url: p.avatar_url });

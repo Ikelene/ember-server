@@ -61,6 +61,10 @@ const MESSAGES = {
   login_already_linked: 'That login is already linked to another account.',
   provider_failed: 'Signing in that way did not work. Try again or use another way.',
   provider_denied: 'The sign-in was cancelled.',
+  rotur_blocked: 'rotur says this account cannot be used right now.',
+  rotur_parental: 'A parent or carer has turned off this server for this rotur account.',
+  homeserver_denied: 'This account is not let in here.',
+  homeserver_rate_limited: 'Too many people are signing in this way right now. Try again in a minute.',
   unknown_method: 'That way to sign in is not available here.',
 };
 const message = code => MESSAGES[code] || 'Something went wrong. Try again.';
@@ -167,11 +171,12 @@ function previewPage(b, id, which) {
 }
 
 // formTo: the client origin the last redirect goes to (a form's redirect chain is checked against form-action)
+// csp: the page's own policy (rotur.js: the pages with a script)
 // preview: a page an admin's client shows in a frame (its forms go nowhere)
-function send(res, status, body, { cookies = [], formTo = null, preview = false } = {}) {
-  const csp = preview
+function send(res, status, body, { cookies = [], formTo = null, preview = false, csp: own = null } = {}) {
+  const csp = own || (preview
     ? branding.csp({ form: "'none'", frameAncestors: config.get().ember_clients.join(' ') })
-    : branding.csp({ formTo });
+    : branding.csp({ formTo }));
   res.removeHeader('Access-Control-Allow-Origin');
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',

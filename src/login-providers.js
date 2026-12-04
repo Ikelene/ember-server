@@ -72,11 +72,16 @@ async function ready(m) {
 
 // ---------- the round trip ----------
 const states = new Map(); // state -> { method_id, nonce, verifier, exp, ...ctx }
-function start(m, ctx) {
+function remember(m, ctx) {
   const t = now();
   if (states.size > 2000) for (const [k, v] of states) if (v.exp < t) states.delete(k);
-  const state = b64url(crypto.randomBytes(24)), nonce = b64url(crypto.randomBytes(24)), verifier = b64url(crypto.randomBytes(32));
-  states.set(state, { ...ctx, method_id: m.id, nonce, verifier, exp: t + STATE_TTL });
+  const state = b64url(crypto.randomBytes(24));
+  states.set(state, { ...ctx, method_id: m.id, exp: t + STATE_TTL });
+  return state;
+}
+function start(m, ctx) {
+  const nonce = b64url(crypto.randomBytes(24)), verifier = b64url(crypto.randomBytes(32));
+  const state = remember(m, { ...ctx, nonce, verifier });
   const u = new URL(m.authorize_url);
   const q = { response_type: 'code', client_id: m.client_id || '', redirect_uri: callbackUrl(m.id), state, scope: m.scopes || '' };
   if (m.oidc) q.nonce = nonce;
@@ -85,12 +90,15 @@ function start(m, ctx) {
   for (const [k, v] of Object.entries(q)) if (v) u.searchParams.set(k, v);
   return u.href;
 }
-// the state of a callback, once: -> the context given to start() (or null)
-function take(state, methodId) {
+// the context given to start() (or null). take: once, for a callback
+function peek(state, methodId) {
   const s = typeof state === 'string' ? states.get(state) : null;
-  if (!s) return null;
-  states.delete(state);
-  return s.exp >= now() && s.method_id === methodId ? s : null;
+  return s && s.exp >= now() && s.method_id === methodId ? s : null;
+}
+function take(state, methodId) {
+  const s = peek(state, methodId);
+  if (typeof state === 'string') states.delete(state);
+  return s;
 }
 
 const fail = (code, why) => Object.assign(new Error(code), { login: code, why });
@@ -203,4 +211,4 @@ async function identify(m, code, s) {
   };
 }
 
-module.exports = { method, callbackUrl, discover, prepare, ready, start, take, identify, verifyIdToken, _test: { states, jwksCache } };
+module.exports = { method, callbackUrl, discover, prepare, ready, remember, start, peek, take, identify, verifyIdToken, _test: { states, jwksCache } };

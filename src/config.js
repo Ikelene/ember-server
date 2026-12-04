@@ -344,7 +344,7 @@ function update(patch) {
   if (clean.accounts) acc = AS.merge(acc, clean.accounts);
   if (clean.accounts_mode !== undefined && clean.accounts_mode !== AS.modeOf(acc)) acc = AS.withMode(acc, clean.accounts_mode, get().nookara_url);
   if (clean.registration !== undefined && clean.registration !== AS.legacyRegistration(acc)) acc = { ...acc, registration: clean.registration };
-  if (acc.hosts_accounts && !acc.login_methods.some(m => m.enabled)) throw err('no_login_method', 400);
+  if (acc.hosts_accounts && !acc.login_methods.some(m => m.enabled && m.kind !== 'rotur')) throw err('no_login_method', 400);
   delete clean.accounts_mode; delete clean.registration;
   if (clean.ember_clients === null) { delete clean.ember_clients; delete data.ember_clients; }
   clean.accounts = acc;

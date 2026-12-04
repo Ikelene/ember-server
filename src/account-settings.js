@@ -6,7 +6,7 @@ const { err } = require('./util');
 
 const REGISTRATION = ['open', 'closed', 'invite', 'approval'];
 const REMOTE_MODES = ['none', 'all', 'allowlist', 'blocklist'];
-const KINDS = ['password', 'oidc', 'oauth2', 'nookara'];
+const KINDS = ['password', 'oidc', 'oauth2', 'nookara', 'rotur'];
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const FIELD = /^[A-Za-z0-9_.:\/-]{1,100}$/; // a claim / userinfo field name (dots walk into objects)
@@ -57,8 +57,8 @@ function sanitizeMethod(m, { loose, allowHttp }) {
   const id = typeof m.id === 'string' ? m.id.trim().toLowerCase() : '';
   if (!ID.test(id)) bad('invalid_login_methods', { field: 'id' });
   const name = typeof m.name === 'string' ? m.name.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
-  const out = { id, kind: m.kind, name: name || { password: 'Password', nookara: 'Nookara', oidc: 'Single sign-on', oauth2: 'Single sign-on' }[m.kind], enabled: m.enabled !== false };
-  if (m.kind === 'password') return out;
+  const out = { id, kind: m.kind, name: name || { password: 'Password', nookara: 'Nookara', rotur: 'rotur', oidc: 'Single sign-on', oauth2: 'Single sign-on' }[m.kind], enabled: m.enabled !== false };
+  if (m.kind === 'password' || m.kind === 'rotur') return out; // (rotur needs nothing registered: rotur.js)
   if (m.client_secret === null && !loose) out.client_secret = null; // a settings PATCH: forget the stored secret (merge)
   for (const k of ['client_id', 'client_secret']) if (m[k] !== undefined && m[k] !== null) { if (typeof m[k] === 'string' && m[k].length <= 500) out[k] = m[k].trim(); else bad('invalid_login_methods', { method: id, field: k }); }
   for (const k of URL_FIELDS) {
@@ -112,7 +112,7 @@ function sanitize(p, { loose = false, allowHttp = false } = {}) {
       const list = [];
       for (const m of p.login_methods) {
         let c; try { c = sanitizeMethod(m, { loose, allowHttp }); } catch (e) { if (loose) continue; throw e; }
-        if (list.some(x => x.id === c.id) || (c.kind === 'password' && list.some(x => x.kind === 'password'))) { bad('invalid_login_methods', { method: c.id, field: 'id' }); continue; }
+        if (list.some(x => x.id === c.id) || (['password', 'rotur'].includes(c.kind) && list.some(x => x.kind === c.kind))) { bad('invalid_login_methods', { method: c.id, field: 'id' }); continue; }
         list.push(c);
       }
       out.login_methods = list;
@@ -128,7 +128,7 @@ function merge(cur, patch) {
   if (patch.remote_accounts) out.remote_accounts = { ...cur.remote_accounts, ...patch.remote_accounts };
   if (patch.login_methods) out.login_methods = patch.login_methods.map(m => {
     const old = cur.login_methods.find(x => x.id === m.id && x.kind === m.kind);
-    if (m.kind === 'password') return m;
+    if (m.kind === 'password' || m.kind === 'rotur') return m;
     const kept = !m.client_secret || isMasked(m.client_secret);
     const next = { ...m };
     if (m.client_secret === null) { delete next.client_secret; return next; }

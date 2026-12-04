@@ -34,7 +34,8 @@ const rules = () => config.get().federation.rate_limits;
 function known(domain, t = Date.now()) {
   const c = knownCache.get(domain);
   if (c && t - c.at < KNOWN_TTL) return c.known;
-  let k = false;
+  let k = require('../rotur').is(domain); // (let in by name, not a homeserver that turned up)
+  if (k) return true;
   try {
     k = !!db.get("SELECT 1 FROM friends WHERE state = 'friend' AND peer LIKE ? LIMIT 1", '%@' + domain)
       || !!db.get("SELECT 1 FROM users u JOIN members m ON m.user_id = u.id WHERE u.kind = 'remote' AND u.domain = ? AND m.joined_at < ? LIMIT 1", domain, t - MEMBER_DAYS * 24 * 3600 * 1000);

@@ -46,6 +46,7 @@ function assertPeer(domain) {
   if (remote.acceptMode() === 'none') throw err('remote_accounts_off', 403);
   if (denylist.check({ domain, ips: seen.ipsOf(domain) })) throw err('homeserver_denied', 403);
   if (!remote.domainAllowed(domain)) throw err('homeserver_not_allowed', 403, { domain });
+  if (require('../rotur').is(domain)) throw err('homeserver_unreachable', 502, { domain, reason: 'not_a_homeserver' }); // rotur accounts have no friends or DMs on Ember
 }
 // one signed request. -> { status, body (parsed JSON or null) }; throws 502 homeserver_unreachable when nothing answers
 // domain = this homeserver's own: the place config `social.s2s_url` names for its Nookara accounts (PROTOCOL §4c)

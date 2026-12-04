@@ -23,9 +23,11 @@ const issueLimit = limiter(30, 60 * 1000); // remote tokens per account
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 
 // ---------- who is let in (config accounts.remote_accounts) ----------
+const rotur = () => require('../rotur');
 const rule = () => config.get().accounts.remote_accounts;
 const acceptMode = () => rule().mode;
 function domainAllowed(domain) {
+  if (rotur().is(domain)) return rotur().allowed(); // (rotur.dev is not an Ember homeserver: its accounts have a switch of their own)
   const r = rule();
   if (r.mode === 'all') return true;
   if (r.mode === 'allowlist') return R.domainMatches(r.list, domain);
@@ -91,6 +93,7 @@ async function verify(token) {
   const domain = who.domain;
   if (acceptMode() === 'none') throw err('remote_accounts_off', 403);
   if (domain === config.domain()) throw err('own_homeserver', 400);
+  if (rotur().is(domain)) throw err('homeserver_not_allowed', 403, { domain }); // (those come in through the login page)
   checkClaims(claims);
   // rules that need nothing fetched come first: a refused homeserver is never contacted
   const handle = typeof claims.preferred_username === 'string' ? `${claims.preferred_username}@${domain}` : null;
@@ -134,6 +137,16 @@ function upsertUser(claims, domain) {
   return auth.userById(r.lastInsertRowid);
 }
 
+// an account another place vouched for in its own way (rotur.js): the same rules and limits as a token. -> the user row
+function admit(claims, domain) {
+  if (!domainAllowed(domain)) throw err('homeserver_not_allowed', 403, { domain });
+  limits.hit(domain, 'exchanges');
+  const handle = `${String(claims.preferred_username).toLowerCase()}@${domain}`;
+  if (denylist.check({ domain, sub: claims.sub, handle })) throw refuseDenied();
+  seen.touch(domain, { origin: `https://${domain}` });
+  return upsertUser(claims, domain);
+}
+
 // POST /api/v2/auth/remote { token } -> { access_token, refresh_token, expires_in, token_type, account }
 async function accept(token) {
   const v = await verify(token);
@@ -142,4 +155,4 @@ async function accept(token) {
   return require('../oauth').issueTokens(user, 'ember').body;
 }
 
-module.exports = { TYP, TOKEN_TTL, issue, accept, verify, acceptMode, domainAllowed, domainOf, sessionAllowed, _test: { issueLimit } };
+module.exports = { TYP, TOKEN_TTL, issue, accept, admit, verify, acceptMode, domainAllowed, domainOf, sessionAllowed, _test: { issueLimit } };

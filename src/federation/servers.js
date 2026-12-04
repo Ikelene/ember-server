@@ -30,7 +30,8 @@ function assertMayJoin(c, snap, me, inv = null) {
   if (me?.kind !== 'remote') return;
   const domain = me.domain;
   if (!serverAllows(c, domain)) throw err('remote_not_allowed', 403);
-  const left = seen.daysLeft(domain, minAgeDays(c));
+  // (the wait is for homeservers anyone can put up in a minute; an admin switched rotur on by name)
+  const left = require('../rotur').is(domain) ? 0 : seen.daysLeft(domain, minAgeDays(c));
   if (left > 0 && !(joinRules(c).remote_invite_bypass !== false && moderatorInvite(snap, inv))) throw err('homeserver_too_new', 403, { days_left: left });
   limits.hit(domain, 'joins');
 }
