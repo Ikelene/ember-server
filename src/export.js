@@ -100,7 +100,7 @@ function exportCommunity(sid, me) {
           author: r.u_principal ? { id: r.u_principal, kind: r.u_kind, username: r.u_username, display_name: r.u_dn, pfp: r.u_pfp || null, ...require('./compat').nookaraIdFields(r.u_vid) } : null,
           ...(!r.u_principal && r.author_name ? { author_name: r.author_name, author_avatar: r.author_avatar || null } : {}),
           body: r.body, attachments: atts.map(a => ({ ...a, url: localFile(a.url) })),
-          ...(r.embeds ? { embeds: JSON.parse(r.embeds) } : {}), ...(r.app ? { app: JSON.parse(r.app) } : {}),
+          ...(r.embeds ? { embeds: JSON.parse(r.embeds) } : {}), ...(r.app ? { app: JSON.parse(r.app) } : {}), ...(r.poll ? { poll: require('./polls').exported(r) } : {}),
           reply_to: r.reply_to ? String(r.reply_to) : null, created_at: r.created_at, edited_at: r.edited_at || null, system: !!r.system,
           ...(r.sys_kind ? { sys_kind: r.sys_kind } : {}), pinned: !!r.pinned_at, reactions: rx.get(r.id) || [],
           ...(r.sig_kid ? { signature: require('./moved-signatures').view(r) } : {}), // (with signed: what it was signed as, when it moved here signed)
@@ -370,6 +370,7 @@ function importCommunity(me, buffer, parsed, opts = {}) {
           nameOnly ? clean(nameOnly, 80) : null, nameOnly ? (m.author_avatar || m.author?.pfp || null) : null, Array.isArray(m.embeds) ? JSON.stringify(m.embeds) : null, m.bridge ? String(m.bridge).slice(0, 20) : null,
           m.pinned ? created : null, created, Number(m.edited_at) || null, sig?.kid ?? null, sig?.sig ?? null, sig ? Number(sig.ts) || 0 : null, sig ? String(sig.nonce ?? '') : null, sig ? 0 : null, stickerMap.get(m.sticker) ?? null, m.app ? require('./plugins/convert').importApp(m.app) : null);
         const nid = Number(res.lastInsertRowid);
+        if (m.poll && typeof m.poll === 'object') require('./polls').imported(nid, m.poll, resolve);
         idMap.set(String(m.id), nid);
         if (sig) { const { cands, why } = MS.candidates(m, { source: manifest.source, origins: [...(Array.isArray(manifest.previous_urls) ? manifest.previous_urls : []), ...(Array.isArray(opts.origins) ? opts.origins : [])], community: manifest.community, channel: oldCid }); if (cands.length) db.run('UPDATE messages SET sig_orig = ? WHERE id = ?', JSON.stringify(cands[0]), nid); sigJobs.push({ id: nid, sig, cands, why, m }); }
         if (u?.kind === 'bot' && m.alias && typeof m.alias === 'object') { // a bot's alias survives only when the author is still that bot

@@ -354,6 +354,8 @@ async function act(ch, snap, user, body) {
 // the parts on a message a plugin sent
 async function actMessage(id, user, body) {
   if (!actionLimit.hit(user.id)) throw err('rate_limited', 429);
+  const bots = /^\d{1,15}$/.test(String(id)) ? JSON.parse(db.get('SELECT app FROM messages WHERE id = ?', Number(id))?.app || '{}').bot : true; // (an ephemeral answer has a longer id)
+  if (bots) return require('../interactions').runUi(user, id, body);
   const r = /^\d{1,15}$/.test(String(id)) ? db.get('SELECT m.*, c.cid FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.app IS NOT NULL', Number(id)) : null;
   if (!r) throw err('message_not_found', 404);
   const { ch, snap } = C().findChannel(r.cid, user), app = JSON.parse(r.app), b = U.isObj(body) ? body : {};

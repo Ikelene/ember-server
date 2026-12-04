@@ -30,6 +30,7 @@ const SELECT_MSG = `SELECT m.*, u.principal AS u_principal, u.kind AS u_kind, u.
   LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users ru ON ru.id = r.user_id
   LEFT JOIN users su ON su.id = m.subject_user_id LEFT JOIN users rsu ON rsu.id = r.subject_user_id`;
 
+const POLLS = () => require('./polls');
 const json = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
 // "X used /cmd": stored rows only carry id + username, so look the invoker up live for their current name + pfp
 function interactionView(raw) {
@@ -47,6 +48,7 @@ function identityView(subjectId, subjectParts, subjectName, subjectPrincipal, fa
 }
 const person = (principal, kind, username, dn, pfp, vid) => ({ id: principal, kind, username, display_name: dn, pfp: pfp || null, ...nookaraIdFields(vid), ...(kind === 'remote' ? { remote: true, domain: String(principal).slice(String(principal).lastIndexOf('@') + 1), handle: username } : {}), ...(kind === 'bot' ? { bot: true, ...(require('./auth').botVerified(principal) ? { verified: true } : {}) } : {}) });
 // the same person with their nickname on snap's server (display_name = the nick, global_display_name = their own name)
+const personView = (u, snap) => nicked(person(u.principal, u.kind, u.username, u.display_name, u.pfp, u.nookara_id), snap, u.id); // a users row
 const nicked = (p, snap, userId) => { const n = p && userId != null && snap?.nick ? snap.nick(userId) : null; return n ? { ...p, display_name: n, global_display_name: p.display_name, nick: n } : p; };
 // webhook / bridged posts: a name and picture, no account
 const outsider = (name, avatar, bridge, from) => ({ id: null, kind: null, username: name, display_name: name, pfp: avatar || null, ...nookaraIdFields(null), name_only: true, webhook: true, ...(bridge ? { bridge } : {}), ...(from ? { bridge_from: from } : {}) });
@@ -138,6 +140,7 @@ function messageView(r, snap) {
     verified: r.sig_kid ? (r.verified == null ? null : !!r.verified) : null,
     ...(r.bridge ? { bridge: r.bridge } : {}),
     ...(r.app ? { app: json(r.app, undefined) } : {}), // what a plugin put on it: badges, colour, style, parts to press (PROTOCOL §18.6)
+    ...(r.poll ? { poll: POLLS().view(r) } : {}),
     ...(r.sticker_id ? { sticker: stickerOf(r.sticker_id) } : {}),
     ...(r.suppress_embeds ? { suppress_embeds: true } : {}), // (the author may not embed links there: no link previews)
     ...(r.enc ? { enc: json(r.enc, null) } : {}), // a sealed DM message (PROTOCOL §4d): body is '', this is all there is
@@ -285,6 +288,7 @@ function insertMessage(ctx, f) {
   const id = Number(res.lastInsertRowid);
   if (f.alias) db.run('UPDATE messages SET alias_name = ?, alias_avatar = ? WHERE id = ?', f.alias.name, f.alias.avatar || null, id);
   if (f.suppressEmbeds) db.run('UPDATE messages SET suppress_embeds = 1 WHERE id = ?', id);
+  if (f.poll) db.run('UPDATE messages SET poll = ?, poll_ends = ? WHERE id = ?', JSON.stringify(f.poll), f.poll.ends_at, id);
   if (f.bridge && f.bridgeFrom) require('./bridge/store').setFrom(id, f.bridgeFrom);
   db.run('UPDATE channels SET last_message_id = ? WHERE id = ?', id, ch.id);
   ch.last_message_id = id;
@@ -364,9 +368,10 @@ function postWebhook(ctx, hook, { body, username, avatar, embeds, attachments })
 
 // ctx from C.findChannel. force skips the send/attach checks (interaction replies can post anywhere the bot is a member)
 // alias (bots only): { name, avatar_url } shows another name and picture on this message (see cleanAlias)
-async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc, unencrypted } = {}) {
+async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc, unencrypted, ui, poll: rawPoll } = {}) {
   const { ch, c, snap } = ctx;
   if (c.kind === 'dm') {
+    if (given(rawPoll) || given(ui)) throw err('not_in_dms', 400);
     // text (and files) without an envelope: an unencrypted DM message, while the homeserver lets them in (plainDm)
     if ((enc === undefined || enc === null) && (given(text) || given(attachments)) && !given(embeds) && !given(components) && !given(sticker) && !given(alias) && !interaction) return postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app, unencrypted });
     return postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain: given(text) || given(attachments) || given(embeds) || given(components) || given(sticker) || given(signature) || given(alias) || !!interaction });
@@ -380,14 +385,16 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   const aliasRow = cleanAlias(me, alias);
   const body = normBody(text);
   const atts = cleanAttachments(attachments);
-  if (!body.trim() && !atts.length && !embeds?.length && !components?.length && !stickerId) throw err('empty_message');
+  const poll = POLLS().clean(rawPoll);
+  if (poll && (!body.trim() || body.length > POLLS().MAX.question)) throw err('invalid_poll', 400, { message: `The message is the question: 1 to ${POLLS().MAX.question} characters` });
+  if (!body.trim() && !atts.length && !embeds?.length && !components?.length && !stickerId && !ui?.length) throw err('empty_message');
   if (!snap.isMember(me.id)) throw err('not_a_member', 403);
   if (!force && !snap.canPost(ch, me.id)) throw err(ch.locked && ch.type !== 'voice' ? 'channel_locked' : 'no_send_permission', 403);
   const here = snap.chPerms(ch, me.id); // (what this member may do in this channel: overwrites included)
   if (atts.length && !force && !(here & P.ATTACH)) throw err('no_attach_permission', 403);
   if (!force && !(here & P.USE_EXTERNAL_EMOJIS) && externalEmojis(body, c).length) throw err('no_external_emojis', 403, { emojis: externalEmojis(body, c) });
   assertLength(c, text);
-  mod().beforePost(ctx, me, body); // timeouts, AutoMod's blocked words and spam limits
+  mod().beforePost(ctx, me, POLLS().spoken(body, poll)); // timeouts, AutoMod's blocked words and spam limits
   if (!sendLimit.hit(me.id)) throw err('rate_limited', 429);
   if (me.kind === 'remote') require('./federation/limits').hit(me.domain, 'messages'); // and per homeserver (PROTOCOL §4b)
   let reply = null;
@@ -401,8 +408,10 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   const roleIds = snap.roles.filter(r => tokens.includes(r.rid) && !r.is_default && (r.mentionable || big)).map(r => r.id).slice(0, 20);
   // no Embed links here: no embeds of its own, and clients show no link previews for it (suppress_embeds)
   const noEmbeds = !force && !(here & P.EMBED_LINKS);
-  return insertMessage(ctx, { userId: me.id, body, replyTo: reply, attachments: atts, everyone, roleIds, sig, embeds: noEmbeds ? null : embeds, suppressEmbeds: noEmbeds, via: viaOf(origin, ua, app), components, interaction, alias: aliasRow || null, stickerId });
+  return insertMessage(ctx, { userId: me.id, body, replyTo: reply, attachments: atts, everyone, roleIds, sig, embeds: noEmbeds ? null : embeds, suppressEmbeds: noEmbeds, via: viaOf(origin, ua, app), components, interaction, alias: aliasRow || null, stickerId, poll, app: botUi(noEmbeds ? null : ui) });
 }
+// the parts a bot puts under its message (PROTOCOL §14.3), kept where a plugin's are
+const botUi = ui => (ui?.length ? { bot: true, ui } : null);
 // custom emojis of other servers in a message: <:name:eid> / <a:name:eid> whose eid is not this server's
 function externalEmojis(body, c) {
   const ids = [...String(body || '').matchAll(/<a?:[\w~]{1,32}:([A-Za-z0-9_-]{1,40})>/g)].map(m => m[1]);
@@ -494,7 +503,7 @@ async function editPlainDm(r, me, ctx, enc) {
   return msg;
 }
 // undefined text/embeds/components/interaction/alias = keep them (alias: null clears it). silent skips the (edited) mark
-async function editMessage(id, me, text, { signature, scopes, embeds, components, interaction, silent, attachments, alias, enc, unencrypted } = {}) {
+async function editMessage(id, me, text, { signature, scopes, embeds, components, interaction, silent, attachments, alias, enc, unencrypted, ui } = {}) {
   const { r, ch, c, snap } = messageCtx(id, me);
   if (c.kind === 'dm') return editSealed(r, me, { ch, c, snap, text, unencrypted }, enc, given(text) || given(attachments) || given(embeds) || given(components) || given(signature) || given(alias));
   if (enc !== undefined && enc !== null) throw err('e2ee_not_here', 400);
@@ -505,15 +514,20 @@ async function editMessage(id, me, text, { signature, scopes, embeds, components
   const noEmbeds = !(here & P.EMBED_LINKS);
   const nextEmbeds = noEmbeds ? [] : embeds === undefined ? json(r.embeds, []) : embeds, nextComps = components === undefined ? json(r.components, []) : components;
   if (text !== undefined && !(here & P.USE_EXTERNAL_EMOJIS) && externalEmojis(body, c).length) throw err('no_external_emojis', 403, { emojis: externalEmojis(body, c) });
-  if (!body.trim() && !r.sticker_id && !r.attachments && !attachments?.length && !nextEmbeds?.length && !nextComps?.length) throw err('empty_message');
+  const nextApp = ui === undefined ? json(r.app, null) : botUi(noEmbeds ? null : ui);
+  if (r.poll && body !== r.body) { // the question stays what people voted on
+    if (POLLS().hasVotes(r.id)) throw err('poll_has_votes', 409);
+    if (!body.trim() || body.length > POLLS().MAX.question) throw err('invalid_poll', 400, { message: `The message is the question: 1 to ${POLLS().MAX.question} characters` });
+  }
+  if (!body.trim() && !r.sticker_id && !r.attachments && !attachments?.length && !nextEmbeds?.length && !nextComps?.length && !nextApp?.ui?.length) throw err('empty_message');
   if (text !== undefined) assertLength(c, text);
   if (body !== r.body) mod().beforePost({ ch, c, snap }, me, body, { edit: true });
   const atts = attachments === undefined ? json(r.attachments, []) : cleanAttachments(attachments);
   const sig = await checkSignature({ me, c, ch, signature, scopes, body, attachments: atts, replyTo: r.reply_to, editOf: r.id, sticker: r.sticker_id });
-  db.run('UPDATE messages SET sig_orig = NULL, body = ?, edited_at = ?, sig_kid = ?, sig_sig = ?, sig_ts = ?, sig_nonce = ?, verified = ?, embeds = ?, components = ?, interaction = ?, attachments = ? WHERE id = ?',
+  db.run('UPDATE messages SET sig_orig = NULL, body = ?, edited_at = ?, sig_kid = ?, sig_sig = ?, sig_ts = ?, sig_nonce = ?, verified = ?, embeds = ?, components = ?, interaction = ?, attachments = ?, app = ? WHERE id = ?',
     body, silent ? r.edited_at : Date.now(), sig?.sig_kid ?? null, sig?.sig_sig ?? null, sig?.sig_ts ?? null, sig?.sig_nonce ?? null, sig?.verified ?? null,
     nextEmbeds?.length ? JSON.stringify(nextEmbeds) : null, nextComps?.length ? JSON.stringify(nextComps) : null,
-    interaction === undefined ? r.interaction : interaction ? JSON.stringify(interaction) : null, atts.length ? JSON.stringify(atts) : null, r.id);
+    interaction === undefined ? r.interaction : interaction ? JSON.stringify(interaction) : null, atts.length ? JSON.stringify(atts) : null, nextApp ? JSON.stringify(nextApp) : null, r.id);
   if (noEmbeds) db.run('UPDATE messages SET suppress_embeds = 1 WHERE id = ?', r.id);
   if (aliasRow !== undefined) db.run('UPDATE messages SET alias_name = ?, alias_avatar = ? WHERE id = ?', aliasRow?.name ?? null, aliasRow?.avatar ?? null, r.id);
   const msg = viewById(r.id, snap);
@@ -624,7 +638,7 @@ function history(cid, me, { before, after, limit, kids } = {}) {
   if (after && /^\d{1,15}$/.test(String(after))) { where += ' AND m.id > ?'; params.push(Number(after)); }
   const rows = db.all(`${SELECT_MSG} WHERE ${where} ORDER BY m.id ${after ? 'ASC' : 'DESC'} LIMIT ?`, ...params, limit);
   if (!after) rows.reverse();
-  return { channel: C.viewFor(ctx.snap, ctx.ch, me.id), messages: onlyWraps(attachVia(rows, ctx.snap, me, withReactions(rows.map(r => messageView(r, ctx.snap)))), kids), has_more: rows.length === limit };
+  return { channel: C.viewFor(ctx.snap, ctx.ch, me.id), messages: onlyWraps(attachVia(rows, ctx.snap, me, POLLS().forViewer(withReactions(rows.map(r => messageView(r, ctx.snap))), me)), kids), has_more: rows.length === limit };
 }
 const likeEsc = s => s.replace(/[\\%_]/g, x => '\\' + x);
 function search(cid, me, q) {
@@ -632,7 +646,7 @@ function search(cid, me, q) {
   q = String(q || '').trim().slice(0, 100);
   if (!q || c.kind === 'dm' || !readsHistory(snap, ch, me.id)) return { messages: [] }; // (a DM is sealed: there is nothing here to search)
   const rows = db.all(`${SELECT_MSG} WHERE m.channel_id = ? AND m.body LIKE ? ESCAPE '\\' ORDER BY m.id DESC LIMIT ?`, ch.id, `%${likeEsc(q)}%`, S().get(c).messages.search_results);
-  return { messages: rows.map(r => messageView(r, snap)) };
+  return { messages: POLLS().forViewer(rows.map(r => messageView(r, snap)), me) };
 }
 // mentions:name (a member or a role, mentions:"two words" for a role with spaces, mentions:me for what pings you),
 // before:/after:YYYY-MM-DD in the searcher's time zone (tz = their getTimezoneOffset), pinned:yes|no
@@ -695,7 +709,7 @@ function searchServer(sid, me, raw, { offset, tz } = {}) {
   const from_ = ' FROM messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to';
   const rows = db.raw().prepare(`${SELECT_MSG} WHERE ${where} ORDER BY m.id DESC LIMIT ${per} OFFSET ${off}`).all(...params);
   const total = db.raw().prepare(`SELECT COUNT(*) AS n${from_} WHERE ${where}`).get(...params).n;
-  return { messages: rows.map(r => ({ ...messageView(r, snap), channel_name: snap.channel(r.channel_id)?.name })), total };
+  return { messages: POLLS().forViewer(rows.map(r => ({ ...messageView(r, snap), channel_name: snap.channel(r.channel_id)?.name })), me), total };
 }
 function pinMessage(id, me, on) {
   const { r, ch, c, snap } = messageCtx(id, me);
@@ -717,7 +731,7 @@ function pins(cid, me) {
   const { ch, snap } = C.findChannel(cid, me);
   if (!readsHistory(snap, ch, me.id)) return { messages: [] };
   const rows = db.all(`${SELECT_MSG} WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC LIMIT ${MAX_PINS}`, ch.id);
-  return { messages: attachVia(rows, snap, me, withReactions(rows.map(r => messageView(r, snap)))) };
+  return { messages: attachVia(rows, snap, me, POLLS().forViewer(withReactions(rows.map(r => messageView(r, snap))), me)) };
 }
 function markRead(cid, me, id) {
   const { c, ch } = C.findChannel(cid, me);
@@ -734,7 +748,7 @@ function markRead(cid, me, id) {
 }
 
 module.exports = {
-  viaOf, appKind, MSG_MAX, SELECT_MSG, cleanAlias, messageView, viewById, reactionsFor, withReactions, cleanAttachments, postMessage, plainDmAllowed, systemMessage, insertMessage, editMessage, deleteMessage,
+  messageCtx, personView, viaOf, appKind, MSG_MAX, SELECT_MSG, cleanAlias, messageView, viewById, reactionsFor, withReactions, cleanAttachments, postMessage, plainDmAllowed, systemMessage, insertMessage, editMessage, deleteMessage,
   react, reactors, history, search, searchServer, pinMessage, pins, markRead, checkSignature,
   onPost, onEdit, onDelete, postBridged, editBridged, deleteBridged, postWebhook, ctxOf, _sendLimit: sendLimit,
 };

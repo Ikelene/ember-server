@@ -3,6 +3,7 @@
 const config = require('../config');
 const C = require('../communities');
 const M = require('../messages');
+const POLLS = require('../polls');
 const uploads = require('../uploads');
 const exp = require('../export');
 const L = require('../limits');
@@ -14,7 +15,7 @@ function register(app) {
   app.get(v1('/channels/:cid/messages'), req => M.history(req.params.cid, req.user, req.query));
   app.post(v1('/channels/:cid/messages'), async req => ({
     message: await M.postMessage(req.user, C.findChannel(req.params.cid, req.user), req.body?.message ?? req.body?.body, {
-      replyTo: req.body?.reply_to, attachments: req.body?.attachments, signature: req.body?.signature, scopes: req.scopes, ...(req.body?.hide_client === true ? { origin: null, ua: null, app: null } : { origin: req.headers?.origin, ua: req.headers?.['user-agent'], app: req.session?.app }), alias: req.body?.alias, sticker: req.body?.sticker, enc: req.body?.enc, unencrypted: req.body?.unencrypted,
+      replyTo: req.body?.reply_to, attachments: req.body?.attachments, signature: req.body?.signature, scopes: req.scopes, ...(req.body?.hide_client === true ? { origin: null, ua: null, app: null } : { origin: req.headers?.origin, ua: req.headers?.['user-agent'], app: req.session?.app }), alias: req.body?.alias, sticker: req.body?.sticker, poll: req.body?.poll, enc: req.body?.enc, unencrypted: req.body?.unencrypted,
     }),
   }));
   app.post(v1('/channels/:cid/read'), req => { M.markRead(req.params.cid, req.user, req.body?.id ?? req.body?.message_id); });
@@ -30,6 +31,10 @@ function register(app) {
   app.get(v1('/messages/:id/reactions'), req => M.reactors(req.params.id, req.user));
   app.put(v1('/messages/:id/reactions/:emoji'), req => { M.react(req.params.id, req.user, req.params.emoji, true); });
   app.delete(v1('/messages/:id/reactions/:emoji'), req => { M.react(req.params.id, req.user, req.params.emoji, false); });
+  // polls (PROTOCOL §6.9)
+  app.put(v1('/messages/:id/poll/vote'), req => POLLS.vote(req.params.id, req.user, req.body?.answers));
+  app.get(v1('/messages/:id/poll/voters'), req => POLLS.voters(req.params.id, req.user));
+  app.post(v1('/messages/:id/poll/end'), req => POLLS.end(req.params.id, req.user));
   app.put(v1('/messages/:id/pin'), req => { M.pinMessage(req.params.id, req.user, true); });
   app.delete(v1('/messages/:id/pin'), req => { M.pinMessage(req.params.id, req.user, false); });
 

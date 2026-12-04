@@ -241,7 +241,7 @@ function messageObj(m, c, snap) {
     mention_roles: (m.mention_roles || []).map(rid => { const r = snap.roles.find(x => x.rid === rid); return r ? String(ROLE_BASE + r.id) : null; }).filter(Boolean),
     mention_everyone: !!m.mention_everyone,
     attachments: (m.attachments || []).map((a, i) => ({ id: String(i), filename: a.name || String(a.url).split('?')[0].split('/').pop(), url: a.url, proxy_url: a.url, size: a.size || 0, content_type: mimeOf(a), width: a.width, height: a.height })),
-    embeds: m.embeds || [], pinned: !!m.pinned, tts: false, components: m.components || [], application_id: au?.kind === 'bot' && auId ? String(auId) : undefined,
+    embeds: m.embeds || [], pinned: !!m.pinned, tts: false, components: m.components || [], ...(m.app?.ui ? { ui: m.app.ui } : {}), ...(m.poll ? { poll: require('./polls').toBot(m.poll, content) } : {}), application_id: au?.kind === 'bot' && auId ? String(auId) : undefined,
     ...(m.interaction ? { interaction: { id: m.interaction.id, type: m.interaction.type, name: m.interaction.name, user: m.interaction.user ? { id: String(uidOf(m.interaction.user.id) || 0), username: m.interaction.user.username } : undefined }, interaction_metadata: { id: m.interaction.id, type: m.interaction.type } } : {}),
     reactions: (m.reactions || []).map(x => { const cm = /^<a?:(\w+):(e[0-9a-f]{10})>$/.exec(x.emoji); return { emoji: cm ? { id: cm[2], name: cm[1] } : { id: null, name: x.emoji }, count: x.count, me: false }; }),
     timestamp: new Date(m.created_at).toISOString(), edited_timestamp: m.edited_at ? new Date(m.edited_at).toISOString() : null,
@@ -366,6 +366,12 @@ function dispatch(communityId, obj) {
     const cm = /^<a?:(\w+):(e[0-9a-f]{10})>$/.exec(obj.emoji);
     t = obj.add ? 'MESSAGE_REACTION_ADD' : 'MESSAGE_REACTION_REMOVE';
     d = { user_id: String(principalId(obj.user_id)), channel_id: String(ch.id), message_id: String(obj.id), guild_id: String(c.id), emoji: cm ? { id: cm[2], name: cm[1] } : { id: null, name: obj.emoji } };
+  } else if (obj.type === 'chat_poll') {
+    ch = chOf(obj.channel);
+    if (!ch || !obj.user_id) return; // (anonymous, or it ended: the message about that comes by itself)
+    const about = { user_id: String(principalId(obj.user_id)), channel_id: String(ch.id), message_id: String(obj.id), guild_id: String(c.id) };
+    for (const [name, list] of [['MESSAGE_POLL_VOTE_REMOVE', obj.removed], ['MESSAGE_POLL_VOTE_ADD', obj.added]]) for (const a of list || []) here.filter(g => sees(g, ch)).forEach(g => gwSend(g, name, { ...about, answer_id: a }));
+    return;
   } else if (obj.type === 'chat_member_update' && ['joined', 'left', 'kicked', 'banned'].includes(obj.change)) {
     const uid = principalId(obj.user_id);
     nameCache.delete(c.id);

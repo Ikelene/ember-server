@@ -453,7 +453,7 @@ async function filesOf(bot, msg) {
 function composed(msg, communityId, sent = []) {
   const a = msg.author || {};
   const name = clean(a.display_name || a.username, 80) || 'Ember';
-  let text = textOut(msg.body, communityId);
+  let text = textOut(require('../polls').plain(msg), communityId);
   if (!text.trim() && msg.embeds?.length) text = msg.embeds.map(e => [e?.title, e?.description].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
   for (const f of msg.attachments || []) if (f?.url && !sent.some(x => x.url === f.url)) text += `${text ? '\n' : ''}${absUrl(f.url)}`;
   if (text.length > 8000) text = `${text.slice(0, 7990)}...`;

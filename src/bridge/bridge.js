@@ -495,7 +495,7 @@ function onPost(msg, ctx, meta) {
 async function outbound(link, ctx, msg) {
   await ensureHook(link);
   const extras = [];
-  let text = await textOut(link, msg.body, ctx.c.id, extras);
+  let text = await textOut(link, require('../polls').plain(msg), ctx.c.id, extras);
   const sticker = MX().stickerFile(msg);
   if (sticker) extras.push(sticker);
   if (msg.reply) {
@@ -540,7 +540,7 @@ function onEdit(msg, ctx) {
       const m = db.get('SELECT ext_message_id, outbound FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.id), link.platform);
       const fresh = db.get('SELECT hook_id, hook_token FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', link.channel_id, link.bridge_id);
       if (!m || !m.outbound || !fresh?.hook_id) return;
-      await PL.rest(link.platform, 'PATCH', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}`, { content: (await textOut(link, msg.body, ctx.c.id)).slice(0, 2000), allowed_mentions: { parse: [] } }, { auth: false });
+      await PL.rest(link.platform, 'PATCH', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}`, { content: (await textOut(link, require('../polls').plain(msg), ctx.c.id)).slice(0, 2000), allowed_mentions: { parse: [] } }, { auth: false });
     });
   }
 }

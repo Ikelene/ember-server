@@ -9,6 +9,8 @@ const B = require('../bots');
 const uploads = require('../uploads');
 const W = require('../webhooks');
 const comps = require('../components');
+const U = require('../plugins/ui');
+const POLLS = require('../polls');
 const { err, limiter } = require('../util');
 
 const ERR = {
@@ -149,16 +151,17 @@ function register(app) {
     let body = req.body || {}, files = [];
     if (/^multipart\//i.test(req.headers['content-type'] || '')) { const f = await uploads.readForm(req, { maxBytes: C.botUploadBytes(ctx.c, bot) }); body = f.fields; files = f.files; }
     if (body.payload_json != null) { try { body = JSON.parse(body.payload_json); } catch { throw err('empty_message'); } }
-    const text = B.textIn(ctx.c, ctx.snap, body.content, body.allowed_mentions);
+    const pl = POLLS.fromBot(body.poll);
+    const text = B.textIn(ctx.c, ctx.snap, [body.content, pl.question].filter(Boolean).join('\n'), body.allowed_mentions); // (a poll's question is the message)
     const fl = W.withFiles(files, body.embeds, bot.id, ctx.c.id);
-    const msg = await M.postMessage(bot, ctx, text, { replyTo: body.message_reference?.message_id || null, attachments: fl.atts, embeds: W.cleanEmbeds(fl.embeds), components: comps.clean(body.components), alias: body.alias });
+    const msg = await M.postMessage(bot, ctx, text, { replyTo: body.message_reference?.message_id || null, attachments: fl.atts, embeds: W.cleanEmbeds(fl.embeds), components: comps.clean(body.components), alias: body.alias, ui: U.cleanParts(body.ui, bot.pfp), poll: pl.poll });
     return B.messageObj(msg, ctx.c, ctx.snap);
   });
   patch('/channels/:cid/messages/:mid', async (req, bot) => {
     const ctx = channel(bot, req.params.cid);
     const body = req.body || {};
     const msg = await M.editMessage(inChannel(ctx, req.params.mid), bot, body.content === undefined ? undefined : B.textIn(ctx.c, ctx.snap, body.content, body.allowed_mentions), {
-      embeds: body.embeds === undefined ? undefined : W.cleanEmbeds(body.embeds), components: body.components === undefined ? undefined : comps.clean(body.components), alias: body.alias,
+      embeds: body.embeds === undefined ? undefined : W.cleanEmbeds(body.embeds), components: body.components === undefined ? undefined : comps.clean(body.components), alias: body.alias, ui: U.cleanParts(body.ui, bot.pfp),
     });
     return B.messageObj(msg, ctx.c, ctx.snap);
   });
@@ -166,6 +169,13 @@ function register(app) {
   // reactions: :emoji is the character, or name:eid for a custom one
   put('/channels/:cid/messages/:mid/reactions/:emoji/@me', (req, bot) => { const ctx = channel(bot, req.params.cid); M.react(inChannel(ctx, req.params.mid), bot, req.params.emoji, true); });
   del('/channels/:cid/messages/:mid/reactions/:emoji/@me', (req, bot) => { const ctx = channel(bot, req.params.cid); M.react(inChannel(ctx, req.params.mid), bot, req.params.emoji, false); });
+  // polls: end one of mine, who picked an answer
+  post('/channels/:cid/polls/:mid/expire', (req, bot) => { const ctx = channel(bot, req.params.cid), id = inChannel(ctx, req.params.mid); POLLS.end(id, bot); return B.messageObj(full(ctx, id), ctx.c, ctx.snap); });
+  get('/channels/:cid/polls/:mid/answers/:aid', (req, bot) => {
+    const ctx = channel(bot, req.params.cid), a = POLLS.voters(inChannel(ctx, req.params.mid), bot).answers.find(x => String(x.id) === req.params.aid);
+    if (!a) throw err('unknown_answer', 404);
+    return { users: a.users.map(u => B.userObj({ ...u, id: B.uidOf(u.id) })) };
+  });
   require('./botcommands').register({ get, post, patch, put, del, guild, channel, app });
   put('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, true); });
   del('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, false); });

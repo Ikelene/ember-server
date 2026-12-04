@@ -220,6 +220,8 @@ function cleanMessageExtras(raw, icon) {
     ui: x.ui === undefined || x.ui === null ? undefined : c.nodes(x.ui, 'message.ui'),
   });
 }
+// the parts a bot puts under its message: undefined = not said, [] = none
+function cleanParts(ui, icon) { return ui === undefined ? undefined : ui === null ? [] : cleanMessageExtras({ ui }, icon).ui; }
 // one log line: { key?, t?, label?, tone?, text, by?: { name, avatar } }
 function cleanLine(x, path) {
   if (!isObj(x)) throw bad(path, 'must be a line');
@@ -302,4 +304,4 @@ function resolve(nodes, id, value, values) {
   return { id: node.id, value: node.value ?? null, values: out, node };
 }
 
-module.exports = { VERSION, MAX, TONES, ICONS, NODES, ID, rich, plainOf, cleanView, cleanMessageExtras, cleanLine, viewFor, splits, rootOf, prune, resolve, find, str, isObj };
+module.exports = { VERSION, MAX, TONES, ICONS, NODES, ID, rich, plainOf, cleanView, cleanMessageExtras, cleanParts, cleanLine, viewFor, splits, rootOf, prune, resolve, find, str, isObj };

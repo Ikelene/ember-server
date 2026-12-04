@@ -8,6 +8,8 @@ const C = require('./communities');
 const K = require('./commands');
 const comps = require('./components');
 const W = require('./webhooks');
+const U = require('./plugins/ui');
+const POLLS = require('./polls');
 const { err, limiter } = require('./util');
 
 const B = () => require('./bots');
@@ -150,6 +152,7 @@ function armAck(it) {
   it.timers.push(toggle(ACK_MS, () => {
     if (it.acked) return;
     it.late = true;
+    if (it.settle) { it.settle({ late: true }); return; } // (whoever pressed it is still waiting and hears it there)
     push(it, 'create', ephView(it, newId(), { content: `**${commUser(it.botId)?.username || 'The bot'}** did not respond in time.` }));
   }));
 }
@@ -172,14 +175,14 @@ function ephView(it, id, d, thinking = false) {
   const bot = commUser(it.botId);
   return {
     id, ephemeral: true, interaction_id: it.id, channel: it.cid, server: it.sid, system: false, author: auth.userView(bot), body: d.content ?? '', embeds: d.embeds || undefined,
-    components: d.components || undefined, attachments: d.attachments || [], created_at: d.created_at || Date.now(), edited_at: d.edited_at || null, thinking: thinking || undefined,
+    components: d.components || undefined, app: d.ui?.length ? { bot: true, ui: d.ui } : undefined, attachments: d.attachments || [], created_at: d.created_at || Date.now(), edited_at: d.edited_at || null, thinking: thinking || undefined,
     interaction: it.type === 2 ? { id: it.id, type: 2, name: it.name, user: (u => ({ id: u?.principal, username: u?.username, display_name: u?.display_name || null, pfp: u?.pfp || null }))(commUser(it.userId)) } : undefined,
   };
 }
 function ephDiscord(it, v) {
   const ch = channelOf(it);
   return {
-    id: String(v.id), channel_id: String(ch?.id), guild_id: String(it.communityId), type: 0, content: v.body, author: B().userObj(commUser(it.botId)), embeds: v.embeds || [], components: v.components || [],
+    id: String(v.id), channel_id: String(ch?.id), guild_id: String(it.communityId), type: 0, content: v.body, author: B().userObj(commUser(it.botId)), embeds: v.embeds || [], components: v.components || [], ...(v.app?.ui ? { ui: v.app.ui } : {}),
     attachments: (v.attachments || []).map((a, i) => ({ id: String(i), filename: a.name, url: a.url, size: a.size || 0 })), mentions: [], mention_roles: [], mention_everyone: false, pinned: false, tts: false, flags: EPHEMERAL,
     timestamp: new Date(v.created_at).toISOString(), edited_timestamp: v.edited_at ? new Date(v.edited_at).toISOString() : null, webhook_id: String(it.botId), application_id: String(it.botId),
   };
@@ -192,10 +195,11 @@ function push(it, op, message) {
 async function prepare(it, data, files) {
   const c = db.get('SELECT * FROM communities WHERE id = ?', it.communityId), snap = C.snapOf(c), bot = commUser(it.botId);
   data = data && typeof data === 'object' ? data : {};
-  const fl = W.withFiles(files, data.embeds, bot.id, c.id);
+  const fl = W.withFiles(files, data.embeds, bot.id, c.id), pl = POLLS.fromBot(data.poll);
   return {
     c, snap, bot, flags: Number(data.flags) || 0,
-    text: data.content === undefined ? undefined : B().textIn(c, snap, data.content, data.allowed_mentions),
+    text: data.content === undefined && !pl.poll ? undefined : B().textIn(c, snap, [data.content, pl.question].filter(Boolean).join('\n'), data.allowed_mentions),
+    ui: U.cleanParts(data.ui, bot.pfp), poll: pl.poll,
     embeds: data.embeds === undefined ? undefined : W.cleanEmbeds(fl.embeds),
     components: data.components === undefined ? undefined : comps.clean(data.components),
     attachments: fl.atts.length ? fl.atts : undefined,
@@ -206,22 +210,27 @@ const meta = it => (it.type === 2 ? { id: it.id, type: 2, name: it.name, user: (
 
 async function postReal(it, p) {
   const ctx = M().ctxOf(channelOf(it));
-  const msg = await M().postMessage(p.bot, ctx, p.text ?? '', { embeds: p.embeds, attachments: p.attachments, components: p.components, interaction: meta(it), force: true, alias: p.alias });
+  const msg = await M().postMessage(p.bot, ctx, p.text ?? '', { embeds: p.embeds, attachments: p.attachments, components: p.components, ui: p.ui, poll: p.poll, interaction: meta(it), force: true, alias: p.alias });
   it.msgIds.add(Number(msg.id));
   return msg;
 }
 function putEph(it, p, id = newId(), keep = null) {
   const view = ephView(it, id, {
-    content: p.text ?? keep?.body ?? '', embeds: p.embeds ?? keep?.embeds, components: p.components ?? keep?.components, attachments: p.attachments ?? keep?.attachments,
+    content: p.text ?? keep?.body ?? '', embeds: p.embeds ?? keep?.embeds, components: p.components ?? keep?.components, ui: p.ui ?? keep?.app?.ui, attachments: p.attachments ?? keep?.attachments,
     created_at: keep?.created_at, edited_at: keep ? Date.now() : null,
   });
   push(it, keep ? 'update' : 'create', view);
   return view;
 }
-const empty = p => !(p.text || '').trim() && !p.embeds?.length && !p.attachments?.length && !p.components?.length;
+const empty = p => !(p.text || '').trim() && !p.embeds?.length && !p.attachments?.length && !p.components?.length && !p.ui?.length;
 
 async function callback(id, token, body, files) {
   const it = find(id, token);
+  await answer(it, body, files);
+  // a part under a message (runUi): whoever pressed it is waiting for { toast, errors, reset }
+  it.settle?.(require('./plugins/gateway').resultOf(body?.data));
+}
+async function answer(it, body, files) {
   if (it.acked) throw err('already_acknowledged', 400);
   const type = Number(body?.type), data = body?.data;
   const ok = it.type === 4 ? [8] : it.message ? [4, 5, 6, 7, 9] : [4, 5, 9];
@@ -262,10 +271,10 @@ async function updateMessage(it, p) {
     putEphOn(owner, p, keep);
     return;
   }
-  await M().editMessage(it.message.real, p.bot, p.text, { embeds: p.embeds, components: p.components, attachments: p.attachments, alias: p.alias });
+  await M().editMessage(it.message.real, p.bot, p.text, { embeds: p.embeds, components: p.components, ui: p.ui, attachments: p.attachments, alias: p.alias });
 }
 function putEphOn(owner, p, keep) {
-  const view = ephView(owner, keep.id, { content: p.text ?? keep.body, embeds: p.embeds ?? keep.embeds, components: p.components ?? keep.components, attachments: p.attachments ?? keep.attachments, created_at: keep.created_at, edited_at: Date.now() });
+  const view = ephView(owner, keep.id, { content: p.text ?? keep.body, embeds: p.embeds ?? keep.embeds, components: p.components ?? keep.components, ui: p.ui ?? keep.app?.ui, attachments: p.attachments ?? keep.attachments, created_at: keep.created_at, edited_at: Date.now() });
   push(owner, 'update', view);
 }
 
@@ -278,7 +287,7 @@ async function followup(token, appId, body, files) {
     if (empty(p)) throw err('empty_message');
     it.origDone = true; it.thinking = false;
     if (it.ephemeral) return ephDiscord(it, putEphOn2(it, p, it.eph.get(it.origEph)));
-    const msg = await M().editMessage(it.msgId, p.bot, p.text ?? '', { embeds: p.embeds, components: p.components, attachments: p.attachments, interaction: meta(it) || null, silent: true, alias: p.alias });
+    const msg = await M().editMessage(it.msgId, p.bot, p.text ?? '', { embeds: p.embeds, components: p.components, ui: p.ui, attachments: p.attachments, interaction: meta(it) || null, silent: true, alias: p.alias });
     return realObj(it, msg);
   }
   if (empty(p)) throw err('empty_message');
@@ -313,7 +322,7 @@ async function editFollowup(token, appId, mid, body, files) {
   const first = (mid === '@original' || mid === String(it.origEph) || Number(mid) === it.msgId) && !it.origDone && it.deferred;
   if (first) { it.origDone = true; it.thinking = false; }
   if (t.eph) { putEphOn(it, p, t.eph); return ephDiscord(it, it.eph.get(t.eph.id)); }
-  const msg = await M().editMessage(t.real, p.bot, p.text, { embeds: p.embeds, components: p.components, attachments: p.attachments, alias: p.alias, ...(first ? { interaction: meta(it) || null, silent: true } : {}) });
+  const msg = await M().editMessage(t.real, p.bot, p.text, { embeds: p.embeds, components: p.components, ui: p.ui, attachments: p.attachments, alias: p.alias, ...(first ? { interaction: meta(it) || null, silent: true } : {}) });
   return realObj(it, msg);
 }
 function deleteFollowup(token, appId, mid) {
@@ -426,6 +435,27 @@ async function runComponent(me, c, snap, ch, body) {
   return { id: it.id };
 }
 
+// the parts a bot put under its message (`ui`, PROTOCOL §14.3): what was pressed is checked like a plugin's, and reaches the bot as
+// a button interaction with everything else in data.ui, so a library that knows Discord's buttons already gets it
+async function runUi(me, id, body) {
+  limitFor(me);
+  const mine = ephIndex.get(String(id));
+  const cid = mine?.userId === me.id ? mine.cid : M().messageCtx(id, me).ch.cid;
+  const { ch, c, snap } = C.findChannel(cid, me), t = messageTarget(me, c, snap, ch, id), bot = commUser(t.botId);
+  const until = MOD().timeoutUntil(c, me.id);
+  if (until) throw err('timed_out', 403, { until });
+  const b = U.isObj(body) ? body : {}, hit = U.resolve((t.eph ? t.eph.app : K.json(t.row.app, null))?.ui || [], b.id, b.value, b.values);
+  const message = t.eph ? ephDiscord(t.owner, t.eph) : B().messageObj(M().withReactions([M().viewById(t.row.id, snap)])[0], c, snap);
+  const it = open({ bot, c, ch, user: me, type: 3, name: hit.id });
+  it.message = t.eph ? { eph: t.eph.id } : { real: t.row.id };
+  const done = new Promise(resolve => { it.settle = resolve; });
+  send(it, basePayload(it, c, snap, ch, me, bot, 3, { custom_id: hit.id, component_type: 2, ui: { id: hit.id, value: hit.value, values: hit.values } }, { message }), bot);
+  armAck(it);
+  const r = await done;
+  if (r.late) throw err('bot_timeout', 504);
+  return { ok: r.ok, toast: r.toast, errors: r.errors, reset: r.reset };
+}
+
 async function runModal(me, c, snap, ch, body) {
   const source = live.get(String(body.source));
   if (!source || source.userId !== me.id || !source.modal || source.modalUsed) throw err('unknown_interaction', 404);
@@ -462,4 +492,4 @@ function dismiss(me, id) {
   if (it && it.userId === me.id) { it.eph.delete(String(id)); ephIndex.delete(String(id)); }
 }
 
-module.exports = { invoke, callback, followup, getMessage, editFollowup, deleteFollowup, uploadBytes, webhookUploadBytes, start, stop, dismiss, _live: live };
+module.exports = { invoke, runUi, callback, followup, getMessage, editFollowup, deleteFollowup, uploadBytes, webhookUploadBytes, start, stop, dismiss, _live: live };

@@ -28,6 +28,7 @@ function importConfig(cfg) {
 function importApp(raw) {
   try {
     const U = require('./ui');
+    if (raw.bot === true) return JSON.stringify({ bot: true, ui: U.cleanMessageExtras({ ui: raw.ui }).ui }); // (a bot's: it works again once the bot is there)
     return JSON.stringify({ id: /^[a-z0-9-]{1,20}$/.test(String(raw.id)) ? String(raw.id) : 'plugin', name: U.str(raw.name || 'Plugin', 40), ...U.cleanMessageExtras(raw) });
   } catch { return null; }
 }

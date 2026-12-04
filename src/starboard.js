@@ -39,7 +39,7 @@ function entryViews(board, snap, me, rows) {
     if (!ch || !snap.chCan(ch, me.id, require('./perms').P.READ_HISTORY)) continue; // (seeing the channel and reading its history, PROTOCOL §6.5)
     out.push({ ...messageView(m, snap), channel_name: ch.name, starred_at: r.starred_at });
   }
-  withReactions(out);
+  require('./polls').forViewer(withReactions(out), me);
   for (const v of out) v.stars = (v.reactions || []).find(x => x.emoji === STAR)?.count || 0;
   const mine = out.length ? new Set(db.all(`SELECT message_id FROM reactions WHERE user_id = ? AND emoji = ? AND message_id IN (${db.inList(out)})`, me.id, STAR, ...out.map(v => Number(v.id))).map(x => String(x.message_id))) : new Set();
   for (const v of out) v.starred = mine.has(String(v.id));

@@ -992,7 +992,7 @@ Core subset for v1:
 - **Members:** `GET /servers/:sid/members` (each member also has `joined_at`, ms), `DELETE /servers/:sid/members/:uid` (`?ban=1`), `DELETE /servers/:sid/bans/:uid`, `GET /servers/:sid/bans`
 - **Roles:** CRUD on `/servers/:sid/roles[/:rid]`, `PUT /servers/:sid/roles/order`, `PUT/DELETE /servers/:sid/members/:uid/roles/:rid`
 - **Channels:** `POST /servers/:sid/channels`, `PATCH/DELETE /channels/:cid`, `PUT /channels/:cid/perms` (older), and the overwrites of §6.5
-- **Messages:** `GET/POST /channels/:cid/messages`, `POST /channels/:cid/read`, `PATCH/DELETE /messages/:id`, `GET /messages/:id/reactions`, `PUT/DELETE /messages/:id/reactions/:emoji`, `PUT/DELETE /messages/:id/pin`, `GET /channels/:cid/pins`, `GET /channels/:cid/search`, `GET /channels/:cid/viewers` (`{ all: true }` when nothing limits who sees it, else `{ all: false, ids: [principals] }`; Ember shows only those in the member list)
+- **Messages:** `GET/POST /channels/:cid/messages`, `POST /channels/:cid/read`, `PATCH/DELETE /messages/:id`, `GET /messages/:id/reactions`, `PUT/DELETE /messages/:id/reactions/:emoji`, polls (§6.9), `PUT/DELETE /messages/:id/pin`, `GET /channels/:cid/pins`, `GET /channels/:cid/search`, `GET /channels/:cid/viewers` (`{ all: true }` when nothing limits who sees it, else `{ all: false, ids: [principals] }`; Ember shows only those in the member list)
 - **Identities and settings:**
   - `GET /identities?ids=` takes principal ids and returns `{ users: [user…] }`.
   - `GET/PATCH /settings` stores the user's per-instance settings, e.g. `server_order`.
@@ -1288,6 +1288,35 @@ Events: `chat_forum_post { server, channel: <forum cid>, post, created? }` (made
 
 Bots see a forum as Discord's channel type 15 with `available_tags`, and posts as threads (type 11 with `parent_id`), with `THREAD_CREATE`, `THREAD_UPDATE` and `THREAD_DELETE`.
 
+### 6.9 Polls
+
+A poll is a message with answers on it. The **message's text is the question**, so notifications, replies, search and clients that know nothing about polls still show something that makes sense. `features.polls: true`. Not in DMs (`not_in_dms`).
+
+```js
+POST /api/v1/channels/:cid/messages
+{ message: "What do we eat?", poll: { answers: ["Pizza", "Soup"], multiple: false, anonymous: false, duration: 1440 } }
+```
+
+2 to 10 different answers of up to 80 characters, a question of 1 to 300. `duration` is in minutes, 5 to 44640 (31 days), a day when it isn't given; `null` = until someone ends it. Anything else is `400 invalid_poll { message }`. AutoMod reads the answers too. A signature (§8) covers the question, not the answers.
+
+In the message object:
+
+```js
+poll: { answers: [{ id: 1, text: "Pizza", votes: 3 }, …], voters: 5, multiple, anonymous, ends_at: ms | null, closed_at: ms | null, mine: [1] }
+```
+
+`voters` is how many people voted (with `multiple` the votes add up to more). `mine` is what I picked; it is there in what I ask for (history, pins, search) and missing in what everyone gets (`chat_message`, `chat_message_update`): keep the one you have. Answers are plain text with emojis.
+
+| Route | Who | |
+| --- | --- | --- |
+| `PUT /messages/:id/poll/vote { answers: [id, …] }` | who can see the message and isn't timed out | all my answers, `[]` takes my vote back. `{ poll }` with `mine`. `409 poll_closed`, `400 one_answer` / `unknown_answer`, 20 per 10 s |
+| `GET /messages/:id/poll/voters` | who can see the message | `{ answers: [{ id, count, users }] }`, up to 1000 people each. `403 poll_anonymous` |
+| `POST /messages/:id/poll/end` | its author, or Manage messages | `{ poll }` |
+
+Every change is a `chat_poll { server, channel, id, poll }` with the new numbers, for everyone who sees the channel. Not anonymous: also who, as `user_id`, `username`, `added: [ids]`, `removed: [ids]`. The one who voted gets it once more with `poll.mine` (for their other devices). When a poll is over it comes with `ended: true`, followed by a system message (`sys_kind: "poll"`, a reply to the poll) with the result. The question can't be edited once someone voted (`409 poll_has_votes`).
+
+Bots use Discord's own format: `poll: { question: { text }, answers: [{ poll_media: { text, emoji? } }], duration (hours), allow_multiselect }` (and `anonymous`) in a message or interaction answer, `poll` with `results` in message objects, `POST /channels/:id/polls/:message/expire`, `GET /channels/:id/polls/:message/answers/:answer`, and the events `MESSAGE_POLL_VOTE_ADD` and `MESSAGE_POLL_VOTE_REMOVE` (not for anonymous polls). Bridges send a poll as text with its answers.
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.
@@ -1330,6 +1359,7 @@ New events:
 - `instance_update { settings: <public subset>, voice_quota? }`: `voice_quota: { cap_minutes (null = unlimited), used_minutes }` is sent to instance admins only, after each refresh of the voice quota (§19.4).
 - `instance_restarting {}`
 - `chat_shop_update { server, channel, rid, status }`: your pay request for a shop role was `paid` (role granted), `declined` or `expired` (§6.1).
+- Polls: `chat_poll` (§6.9).
 - Forums: `chat_forum_post`, `chat_forum_post_delete` (§6.8).
 - Plugins: `dynamic_view`, `dynamic_log`, `dynamic_status`, `dynamic_refresh`, `plugin_linked`, `plugin_unlinked` (§18.11).
 
@@ -1733,6 +1763,23 @@ Errors: `bot_offline` (409, no live gateway), `unknown_command` (404), `bad_opti
 
 Not supported: HTTP interaction endpoints (gateway only), DMs, localization effects, Components V2 layouts, entitlements, `with_response`.
 
+### 14.3 Parts under a bot's message
+
+A bot can put parts of dynamic UI (§18.4) under any message it sends, instead of an embed or next to one: text, cards, lists, inputs, radio buttons, buttons... It is data that every client draws in its own style, and it needs no channel of its own. `features.message_ui: true`.
+
+```js
+POST /bot/v1/channels/:id/messages
+{ "content": "Pizza night!", "ui": [
+  { "type": "radio", "id": "size", "label": "Size", "required": true, "options": [{ "value": "s", "label": "Small" }, { "value": "l", "label": "Large" }] },
+  { "type": "button", "id": "order", "label": "Order", "icon": "check", "style": "primary" } ] }
+```
+
+- `ui` is up to 40 parts, without `only`, and works wherever a bot writes: `POST` and `PATCH /channels/:id/messages`, interaction answers (also ephemeral ones) and followups. In an edit, what isn't there stays; `null` or `[]` takes the parts away. `image: "plugin:icon"` is the bot's own picture. A mistake is `400` with the path to it. Like embeds, they are left out where the bot may not embed links.
+- In Ember's message object they are in `app: { bot: true, ui }`, the same place as a plugin's, and someone uses them with the same request: `POST /api/v1/dynamic/messages/:id/action { id, value?, values? }` (§18.7), also on an ephemeral message.
+- The homeserver checks every input first (`400 invalid_values { errors }`), then the bot gets an `INTERACTION_CREATE` of type `3` that looks like a button's, so a library made for Discord already passes it on: `data: { custom_id: "order", component_type: 2, ui: { id: "order", value: null, values: { size: "l" } } }`, with `member`, `message`, `token`...
+- It answers like a button (§14.2), within 3 seconds: `7` changes the message (a new `ui`, say), `4` writes one, `9` opens a modal, `6` does nothing. In `data` of any of them it can also say `toast` (a text or `{ text, tone }`), `errors: { <input id>: text }` next to the inputs, `ok: false` and `reset: true` (empties the inputs): the person who pressed it gets those as the answer to their request, `{ ok, toast?, errors?, reset? }`. `409 bot_offline`, `504 bot_timeout`.
+- No Send permission is needed to press one; timed-out members can't.
+
 ## 15. YouTube player (optional)
 
 The client's "watch without YouTube" player. It needs a **yt-dlp** binary on the instance (not bundled: install it and put it on PATH, or set `youtube.ytdlp_path`). It is detected at boot and whenever the `youtube` settings change; `features.youtube` in discovery says whether it works. While it is off every route below answers **`503 { "error": "youtube_unavailable" }`**.
@@ -1947,6 +1994,8 @@ Routes (Manage channels, CloudLink channels only, else `400 not_a_cloudlink_brid
 A `dynamic` channel is drawn by a **plugin**: a program that runs somewhere else and connects to this homeserver. The plugin says what the channel looks like as a tree of parts ("Ember UI"), and the same channel can be a page with inputs and buttons one moment and a chat the next. Everyone who has it open sees the change at once.
 
 It is data, never HTML. A client draws the parts with its own controls, so a client without a web view needs no HTML parser, and a plugin can't run anything in someone's client. (Pictures are loaded from where the plugin says, like the ones in webhook embeds; clients may load them through a proxy of their own.) Ember Link (Minecraft) is one of these plugins; nothing in this section is special to it except 18.9.
+
+Bots can put the same parts under any of their messages, without a channel of their own: §14.3.
 
 `features.dynamic_ui` is the version of the parts list (now `1`). Clients skip a part they don't know and draw what is in it when it has `children`.
 

@@ -226,12 +226,16 @@ function answered(s, d) {
   if (!p || p.iid !== s.iid) return;
   pending.delete(String(d.req));
   clearTimeout(p.timer);
-  const t = d.toast == null ? null : U.isObj(d.toast) ? d.toast : { text: d.toast };
+  p.resolve({ ...resultOf(d), view: d.view });
+}
+// { ok, toast, errors, reset } as someone's app gets it (from a plugin, or a bot answering a part under its message)
+function resultOf(raw) {
+  const d = U.isObj(raw) ? raw : {}, t = d.toast == null ? null : U.isObj(d.toast) ? d.toast : { text: d.toast };
   const errors = U.isObj(d.errors) ? Object.fromEntries(Object.entries(d.errors).slice(0, 50).map(([k, v]) => [k.slice(0, 64), U.str(v, 200)])) : undefined;
-  p.resolve({
-    ok: d.ok !== false, errors, reset: d.reset === true || undefined, view: d.view,
+  return {
+    ok: d.ok !== false, errors, reset: d.reset === true || undefined,
     toast: t && U.str(t.text ?? '', 300).trim() ? { text: U.str(t.text, 300), tone: U.TONES.includes(t.tone) ? t.tone : d.ok === false ? 'danger' : 'success' } : undefined,
-  });
+  };
 }
 
 // ---------------------------------------------------------------- drawing: at most every VIEW_MS per channel, the newest view wins
@@ -512,5 +516,5 @@ function sessionOf(iid) { const s = sessions.get(iid); return s?.ready ? { iid, 
 const _test = { set(o) { Object.assign(T, o); }, reset() { Object.assign(T, { listMinAge: 10000, excessMs: 10000, newPerIpDay: 5, newPerHour: 200, socketsPerIp: 10 }); rate.clear(); }, sessions, claims };
 
 module.exports = {
-  start, shutdown, handleUpgrade, sessionOf, send, action, problem, logLines, liveOf, syncChannels, unclaimed, createClaim, claimState, linkConnected, isConnected, forget, PROTOCOLS, LIMITS, _test,
+  resultOf, start, shutdown, handleUpgrade, sessionOf, send, action, problem, logLines, liveOf, syncChannels, unclaimed, createClaim, claimState, linkConnected, isConnected, forget, PROTOCOLS, LIMITS, _test,
 };

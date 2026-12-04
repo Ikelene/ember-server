@@ -478,6 +478,17 @@ const MIGRATIONS = [
       else d.prepare("UPDATE channels SET type = 'dynamic', config = ? WHERE id = ?").run(JSON.stringify(require('./plugins/convert').fromGame(cfg)), ch.id);
     }
   },
+  // v42: polls (polls.js, PROTOCOL §6.9). poll_ends is only there while a poll has an end coming
+  d => {
+    const has = (t, c) => d.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+    if (!has('messages', 'poll')) d.exec('ALTER TABLE messages ADD COLUMN poll TEXT');
+    if (!has('messages', 'poll_ends')) d.exec('ALTER TABLE messages ADD COLUMN poll_ends INTEGER');
+    d.exec(`CREATE INDEX IF NOT EXISTS messages_poll_ends ON messages(poll_ends) WHERE poll_ends IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      answer INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id, answer)
+    );`);
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

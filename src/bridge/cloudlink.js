@@ -117,7 +117,7 @@ function parseGmsg(val) {
   return name ? { name, text, from } : { name: null, text: val.trim(), from: null };
 }
 function textOut(ctx, msg) {
-  let t = String(msg.body || '');
+  let t = String(require('../polls').plain(msg) || '');
   t = t.replace(/<@&(r[0-9a-f]{10})>/g, (_, rid) => `@${ctx.snap.roles.find(r => r.rid === rid)?.name || 'role'}`);
   t = t.replace(/<a?:(\w+):e[0-9a-f]{10}>/g, (_, n) => `:${n}:`);
   t = require('../notify').plainBody(t, ctx.snap); // <@principal> / <#cid> tokens as names
