@@ -173,6 +173,9 @@ test('reading: history both ways from a message, one message, search, pings, unr
   assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: 3, limit: 2 })).val.map(m => m.content), ['line 1', 'line 2']);
   const around = await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds: { above: 1, below: 1 } });
   assert.deepEqual(around.messages.map(m => m.content), ['line 1', 'line 2', 'line 3']);
+  const part = async bounds => (await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds })).messages.map(m => m.content);
+  assert.deepEqual(await part({ above: 2, below: 0 }), ['line 2', 'line 3', 'line 4']); // (above = newer)
+  assert.deepEqual(await part({ above: 0, below: 2 }), ['line 0', 'line 1', 'line 2']); // (below = older)
   assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: ids[0] })).message.content, 'line 0');
   assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: '999999' })).val, 'Message not found');
   assert.deepEqual((await mist.ask({ cmd: 'messages_batch', channel: general.name, ids: [ids[0], '999999', ids[1]] })).messages.length, 2);

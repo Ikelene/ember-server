@@ -60,10 +60,11 @@ const DO = {
     const h = M().history(ch.cid, x.me, { before, limit });
     return { channel: s.channelNames.get(ch.id), val: h.messages.map(m => s.message(m, x.me, x.place)), range: { start: byId ? p.start : skip, end: byId ? p.start : skip + h.messages.length, limit }, at_start: !h.has_more, at_end: !byId && !skip };
   },
+  // bounds, their way round: below = how many older ones, above = how many newer
   messages_around: (x, p, s) => {
     const ch = x.channel(p, s), { above, below } = p.bounds && typeof p.bounds === 'object' ? p.bounds : {}, id = String(p.around ?? '');
     const at = x.view(id, ch, s), n = v => Math.max(0, Math.min(Math.trunc(Number(v ?? 50)) || 0, 100));
-    const older = n(above) ? M().history(ch.cid, x.me, { before: id, limit: n(above) }) : null, newer = n(below) ? M().history(ch.cid, x.me, { after: id, limit: n(below) }) : null;
+    const older = n(below) ? M().history(ch.cid, x.me, { before: id, limit: n(below) }) : null, newer = n(above) ? M().history(ch.cid, x.me, { after: id, limit: n(above) }) : null;
     const all = [...(older?.messages || []), at, ...(newer?.messages || [])].map(m => s.message(m, x.me, x.place));
     return { channel: s.channelNames.get(ch.id), messages: all, range: { start: all[0].id, end: all.at(-1).id }, ...(older ? { at_start: !older.has_more } : {}), ...(newer ? { at_end: !newer.has_more } : {}) };
   },
