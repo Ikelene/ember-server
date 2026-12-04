@@ -80,7 +80,7 @@ function aliasView(name, avatar, { snap, userId, kind, channelId } = {}) {
   if (!name) return null;
   const out = { name, avatar_url: avatar || null, unmarked: false };
   if (!snap || kind !== 'bot' || !userId || !unmarkedOn(snap)) return out;
-  if (!snap.channels.some(ch => ch.id === channelId)) return out; // guild channels of this very server only
+  if (!snap.channel(channelId)) return out; // guild channels of this very server only
   if (!snap.isMember(userId) || !snap.can(userId, P.UNMARKED_ALIASES)) return out;
   out.unmarked = true;
   const m = aliasMember(snap, name);
@@ -124,7 +124,7 @@ function messageView(r, snap) {
   const rid = id => snap.roles.find(x => x.id === Number(id))?.rid;
   const rep = r.r_id ? identityView(r.r_subject_user_id, r.r_subject_parts, r.r_subject_username, r.r_subject_principal, r.r_body || '') : null;
   return {
-    id: String(r.id), channel: snap.channels.find(ch => ch.id === r.channel_id)?.cid, server: c.sid, author,
+    id: String(r.id), channel: snap.channel(r.channel_id)?.cid, server: c.sid, author,
     ...identityView(r.subject_user_id, r.subject_parts, r.subject_username, r.subject_principal, r.body),
     attachments: json(r.attachments, []), system: !!r.system, sys_kind: r.sys_kind || undefined, pinned: !!r.pinned_at, embeds: json(r.embeds, undefined),
     reply_to: r.reply_to == null ? null : String(r.reply_to),
@@ -137,6 +137,7 @@ function messageView(r, snap) {
     signature: require('./moved-signatures').view(r),
     verified: r.sig_kid ? (r.verified == null ? null : !!r.verified) : null,
     ...(r.bridge ? { bridge: r.bridge } : {}),
+    ...(r.app ? { app: json(r.app, undefined) } : {}), // what a plugin put on it: badges, colour, style, parts to press (PROTOCOL §18.6)
     ...(r.sticker_id ? { sticker: stickerOf(r.sticker_id) } : {}),
     ...(r.suppress_embeds ? { suppress_embeds: true } : {}), // (the author may not embed links there: no link previews)
     ...(r.enc ? { enc: json(r.enc, null) } : {}), // a sealed DM message (PROTOCOL §4d): body is '', this is all there is
@@ -274,13 +275,13 @@ function insertMessage(ctx, f) {
   require('./managed').assertWritable(); // every way of posting ends here: users, bots, webhooks, bridges, Ember Link
   const { ch, c, snap } = ctx;
   const res = db.run(
-    `INSERT INTO messages (channel_id, user_id, body, reply_to, attachments, system, sys_kind, subject_user_id, subject_parts, mention_everyone, mention_roles, author_name, author_avatar, created_at, sig_kid, sig_sig, sig_ts, sig_nonce, verified, embeds, webhook_id, bridge, via, components, interaction, sticker_id, enc)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (channel_id, user_id, body, reply_to, attachments, system, sys_kind, subject_user_id, subject_parts, mention_everyone, mention_roles, author_name, author_avatar, created_at, sig_kid, sig_sig, sig_ts, sig_nonce, verified, embeds, webhook_id, bridge, via, components, interaction, sticker_id, enc, app)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ch.id, f.userId ?? null, f.body, f.replyTo ?? null, f.attachments?.length ? JSON.stringify(f.attachments) : null, f.system ? 1 : 0, f.sysKind || null,
     f.subjectId ?? null, f.subjectParts ? JSON.stringify(f.subjectParts) : null, f.everyone || 0, f.roleIds?.length ? ',' + f.roleIds.join(',') + ',' : null,
     f.authorName || null, f.authorAvatar || null, Date.now(), f.sig?.sig_kid ?? null, f.sig?.sig_sig ?? null, f.sig?.sig_ts ?? null, f.sig?.sig_nonce ?? null, f.sig?.verified ?? null,
     f.embeds?.length ? JSON.stringify(f.embeds) : null, f.webhookId ?? null, f.bridge || null, f.via ? JSON.stringify(f.via) : null,
-    f.components?.length ? JSON.stringify(f.components) : null, f.interaction ? JSON.stringify(f.interaction) : null, f.stickerId || null, f.enc ? JSON.stringify(f.enc) : null);
+    f.components?.length ? JSON.stringify(f.components) : null, f.interaction ? JSON.stringify(f.interaction) : null, f.stickerId || null, f.enc ? JSON.stringify(f.enc) : null, f.app ? JSON.stringify(f.app) : null);
   const id = Number(res.lastInsertRowid);
   if (f.alias) db.run('UPDATE messages SET alias_name = ?, alias_avatar = ? WHERE id = ?', f.alias.name, f.alias.avatar || null, id);
   if (f.suppressEmbeds) db.run('UPDATE messages SET suppress_embeds = 1 WHERE id = ?', id);
@@ -321,25 +322,25 @@ function ctxOf(channel) {
 // a message from outside (Discord / Fluxer / CloudLink bridges ...): { platform, name, avatar, body, attachments }
 // attachments are trusted as-is (the bridge validated them): [{ url, type, name, size, width, height }]
 // optional: replyTo (a message id in the same channel), from (author.bridge_from), sysKind (e.g. mc_join for game events)
-function postBridged(channel, { platform, name, avatar, body, attachments, embeds, replyTo, from, sysKind } = {}) {
+function postBridged(channel, { platform, name, avatar, body, attachments, embeds, replyTo, from, sysKind, app } = {}) {
   const ctx = ctxOf(channel);
   const text = normBody(body);
   const atts = (Array.isArray(attachments) ? attachments : []).slice(0, MAX_ATTACHMENTS).filter(a => /^https?:\/\//i.test(String(a?.url || '')))
     .map(a => ({ url: String(a.url).slice(0, 1024), type: ['image', 'gif', 'video', 'audio', 'file'].includes(a.type) ? a.type : 'file', name: clean(a.name, 120), size: Number(a.size) || undefined, width: Number(a.width) || undefined, height: Number(a.height) || undefined }));
-  if (!text.trim() && !atts.length && !embeds?.length) throw err('empty_message');
+  if (!text.trim() && !atts.length && !embeds?.length && !app?.ui?.length) throw err('empty_message');
   const reply = replyTo != null && /^\d{1,15}$/.test(String(replyTo)) ? db.get('SELECT id FROM messages WHERE id = ? AND channel_id = ?', Number(replyTo), ctx.ch.id)?.id ?? null : null;
   return insertMessage(ctx, {
     body: text, attachments: atts, embeds, bridge: clean(platform, 20) || 'bridge', authorName: clean(name, 80) || 'Unknown', authorAvatar: /^https?:\/\/\S+$/i.test(avatar || '') ? String(avatar).slice(0, 512) : null,
-    replyTo: reply, bridgeFrom: from ? clean(from, 40) : null, sysKind: sysKind ? clean(sysKind, 12) : null,
+    replyTo: reply, bridgeFrom: from ? clean(from, 40) : null, sysKind: sysKind ? clean(sysKind, 12) : null, app,
   });
 }
-// a bridged message changed / was deleted where it came from (only rows with a `bridge`)
-function editBridged(id, body) {
+// a bridged message changed / was deleted where it came from (only rows with a `bridge`). app: what its plugin puts on it now
+function editBridged(id, body, app) {
   const r = db.get('SELECT * FROM messages WHERE id = ? AND bridge IS NOT NULL', Number(id));
   if (!r) return null;
-  const text = normBody(body);
-  if (text === r.body || !text.trim()) return null; // Discord / Fluxer send an update when they add a link preview: same text, not an edit
-  db.run('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', text, Date.now(), r.id);
+  const text = normBody(body), extras = app ? JSON.stringify(app) : r.app, said = text !== r.body;
+  if ((!said && extras === r.app) || (!text.trim() && !app?.ui?.length)) return null; // Discord / Fluxer send an update when they add a link preview: same text, not an edit
+  db.run('UPDATE messages SET body = ?, app = ?, edited_at = ? WHERE id = ?', text, extras, said ? Date.now() : r.edited_at, r.id);
   const ctx = ctxOf(db.get('SELECT * FROM channels WHERE id = ?', r.channel_id));
   const msg = viewById(r.id, ctx.snap);
   gateway.emit(ctx.c.id, { type: 'chat_message_update', message: msg });
@@ -655,8 +656,9 @@ function searchServer(sid, me, raw, { offset, tz } = {}) {
   const has = take(/(?:^|\s)has:(image|video|file|link|embed|sound|audio)/gi);
   const f = searchFilters(q, tz);
   q = f.q.trim();
-  let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles', 'starboard'].includes(c.type) && !(c.type === 'game' && C.cfgOf(c).purpose !== 'chat') && readsHistory(snap, c, me.id));
+  let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles', 'starboard'].includes(c.type) && !(c.type === 'dynamic' && C.cfgOf(c).mode !== 'chat') && readsHistory(snap, c, me.id));
   if (inCh.length) list = list.filter(c => inCh.includes(c.name.toLowerCase()));
+  list = list.flatMap(c => (c.type === 'forum' ? db.all('SELECT id, cid, name FROM channels WHERE parent_id = ? ORDER BY last_message_id DESC LIMIT 5000', c.id) : [c])); // (a forum: what's in its posts)
   if (!list.length || (!q && !from.length && !has.length && !f.mentions.length && f.before == null && f.after == null && f.pinned == null)) return { messages: [], total: 0 };
   let where = `m.channel_id IN (${db.inList(list)}) AND m.system = 0`;
   const params = list.map(c => c.id);
@@ -693,7 +695,7 @@ function searchServer(sid, me, raw, { offset, tz } = {}) {
   const from_ = ' FROM messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to';
   const rows = db.raw().prepare(`${SELECT_MSG} WHERE ${where} ORDER BY m.id DESC LIMIT ${per} OFFSET ${off}`).all(...params);
   const total = db.raw().prepare(`SELECT COUNT(*) AS n${from_} WHERE ${where}`).get(...params).n;
-  return { messages: rows.map(r => ({ ...messageView(r, snap), channel_name: snap.channels.find(c => c.id === r.channel_id)?.name })), total };
+  return { messages: rows.map(r => ({ ...messageView(r, snap), channel_name: snap.channel(r.channel_id)?.name })), total };
 }
 function pinMessage(id, me, on) {
   const { r, ch, c, snap } = messageCtx(id, me);

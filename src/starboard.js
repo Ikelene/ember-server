@@ -10,15 +10,15 @@ const { err } = require('./util');
 const STAR = '⭐';
 const M = () => require('./messages');
 const minOf = ch => Math.min(Math.max(Math.trunc(Number(C.cfgOf(ch).min) || 3), 1), 100);
-const watches = (board, ch) => {
+const watches = (board, ch, forum) => {
   if (ch.id === board.id || ch.type === 'starboard') return false;
   const w = C.cfgOf(board).watch || [];
-  return w.length ? w.includes(ch.cid) : ['text', 'welcome', 'logs'].includes(ch.type || 'text');
+  return w.length ? w.includes((forum || ch).cid) : ['text', 'welcome'].includes(ch.type || 'text');
 };
 
 // a message's star count changed (called from messages.react); ctx = { ch, c, snap }
 function onStar({ ch, c, snap }, messageId, count) {
-  for (const b of snap.channels.filter(x => x.type === 'starboard' && watches(x, ch))) {
+  for (const b of snap.channels.filter(x => x.type === 'starboard' && watches(x, ch, snap.forumOf(ch)))) {
     const base = { type: 'chat_starboard', server: c.sid, channel: b.cid, id: String(messageId), stars: count };
     const seen = { filter: uid => snap.canView(ch, uid) }; // (only people who can see the starred message's channel hear about it)
     if (db.get('SELECT 1 FROM starboard WHERE board_id = ? AND message_id = ?', b.id, messageId)) { gateway.emit(c.id, base, seen); continue; }

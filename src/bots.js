@@ -192,7 +192,7 @@ const discordOverwrites = (snap, c, ch) => {
 };
 const roleId = (c, r) => (r.is_default ? String(c.id) : String(ROLE_BASE + r.id));
 const roleObj = (c, r) => ({ id: roleId(c, r), name: r.name, color: r.color ? parseInt(r.color.slice(1), 16) : 0, position: r.position, permissions: permsToDiscord(Number(r.permissions)), hoist: !!r.hoist, mentionable: !!r.mentionable, managed: false });
-const channelObj = (ch, c, snap = null) => ({ id: String(ch.id), type: ch.type === 'voice' ? 2 : 0, guild_id: String(c.id), name: ch.name, topic: ch.topic || null, position: ch.position, parent_id: null, nsfw: false, permission_overwrites: snap ? discordOverwrites(snap, c, ch) : [], [BOT_API.channelType]: ch.type || 'text', last_message_id: ch.last_message_id ? String(ch.last_message_id) : null });
+const channelObj = (ch, c, snap = null) => ({ id: String(ch.id), type: ch.type === 'voice' ? 2 : ch.type === 'forum' ? 15 : ch.parent_id != null ? 11 : 0, guild_id: String(c.id), name: ch.name, topic: ch.topic || null, position: ch.position, parent_id: ch.parent_id != null ? String(ch.parent_id) : null, ...require('./forums').botFields(ch), nsfw: false, permission_overwrites: snap ? discordOverwrites(snap, c, ch) : [], [BOT_API.channelType]: ch.type || 'text', last_message_id: ch.last_message_id ? String(ch.last_message_id) : null });
 const guildObj = (c, snap, full, bot) => {
   const out = { id: String(c.id), name: c.name, icon: c.icon_url ? BOT_API.avatar : null, icon_url: c.icon_url || null, owner_id: String(c.owner_id), description: c.description || null, member_count: C.memberCount(c.id), roles: snap.roles.map(r => roleObj(c, r)) };
   if (full) { out.channels = snap.channels.filter(ch => !bot || snap.canView(ch, bot.id)).map(ch => channelObj(ch, c, snap)); out.voice_states = botVoice.voiceStates(c, snap, uidOf, bot ? bot.id : null); }
@@ -211,7 +211,7 @@ function memberNames(communityId) {
 const TOKENS_SINCE = Date.parse('2026-11-17T00:00:00Z');
 // an Ember message view -> a Discord message object
 function messageObj(m, c, snap) {
-  const ch = snap.channels.find(x => x.cid === m.channel);
+  const ch = snap.byCid(m.channel);
   const names = memberNames(c.id), mentions = [];
   const addMention = (id, name, kind) => { if (!mentions.some(x => x.id === String(id))) mentions.push({ id: String(id), username: name, global_name: name, bot: kind === 'bot' }); };
   let content = String(m.body || '')
@@ -222,7 +222,7 @@ function messageObj(m, c, snap) {
       addMention(u.id, u.username, u.kind);
       return `<@${u.id}>`;
     })
-    .replace(/<#(c[0-9a-f]{10})>/g, (all, cid) => { const x = snap.channels.find(y => y.cid === cid); return x ? `<#${x.id}>` : all; });
+    .replace(/<#(c[0-9a-f]{10})>/g, (all, cid) => { const x = snap.byCid(cid); return x ? `<#${x.id}>` : all; });
   if (new Date(m.created_at).getTime() < TOKENS_SINCE) {
     content = content.replace(/(^|[^\w<])@([\w.-]{2,32})/g, (all, pre, name) => {
       const id = names.get(name.toLowerCase());
@@ -268,7 +268,7 @@ function textIn(c, snap, text, allowed) {
   // a ping becomes Ember's <@principal> token; one allowed_mentions turns off is just the name (no ping)
   t = t.replace(/<@!?(\d+)>/g, (all, id) => { const n = names.get(Number(id)); return !n ? '@someone' : pingUsers || okIds.has(id) ? `<@${n.principal}>` : `@​${n.username}`; });
   t = t.replace(/<@&(\d+)>/g, (all, id) => { const r = snap.roles.find(x => ROLE_BASE + x.id === Number(id)); return r ? `<@&${r.rid}>` : '@role'; });
-  t = t.replace(/<#(\d+)>/g, (all, id) => { const ch = snap.channels.find(x => x.id === Number(id)); return ch ? `<#${ch.cid}>` : '#channel'; });
+  t = t.replace(/<#(\d+)>/g, (all, id) => { const ch = snap.channel(Number(id)); return ch ? `<#${ch.cid}>` : '#channel'; });
   if (allowed && Array.isArray(allowed.parse) && !allowed.parse.includes('everyone')) t = t.replace(/@(everyone|here)\b/g, '@​$1');
   return t;
 }
@@ -348,7 +348,7 @@ function dispatch(communityId, obj) {
   const c = db.get('SELECT * FROM communities WHERE id = ?', communityId);
   if (!c) return;
   const snap = C.snapOf(c);
-  const chOf = cid => snap.channels.find(x => x.cid === cid);
+  const chOf = cid => snap.byCid(cid);
   const sees = (g, ch) => !ch || snap.canView(ch, g.botId);
   let t, d, only = null, ch = null;
   const principalId = p => uidOf(p) ?? 0;
@@ -382,6 +382,14 @@ function dispatch(communityId, obj) {
     if (!ch) return;
     for (const u of voiceDiff) here.filter(g => sees(g, ch)).forEach(g => gwSend(g, 'VOICE_STATE_UPDATE', botVoice.stateObj(c, ch, uidOf, u, u.present)));
     return;
+  } else if (obj.type === 'chat_forum_post') {
+    ch = chOf(obj.post.cid);
+    if (!ch) return;
+    t = obj.created ? 'THREAD_CREATE' : 'THREAD_UPDATE'; d = { ...channelObj(ch, c, snap), ...(obj.created ? { newly_created: true } : {}) };
+  } else if (obj.type === 'chat_forum_post_delete') {
+    ch = chOf(obj.channel);
+    if (!ch) return;
+    t = 'THREAD_DELETE'; d = { id: String(obj.row), guild_id: String(c.id), parent_id: String(ch.id), type: 11 };
   } else if (obj.type === 'chat_channels_update') {
     here.forEach(g => gwSend(g, 'GUILD_UPDATE', guildObj(c, snap, true, auth.userById(g.botId))));
     return;

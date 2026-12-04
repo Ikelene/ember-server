@@ -461,6 +461,23 @@ const MIGRATIONS = [
     );`);
     if (!d.prepare('PRAGMA table_info(refresh_tokens)').all().some(x => x.name === 'app')) d.exec('ALTER TABLE refresh_tokens ADD COLUMN app TEXT');
   },
+  // v41: forums (forums.js, PROTOCOL §6.8): a post is a channel with a parent. Dynamic channels (plugins/, §18) take over from game
+  // channels: what the Minecraft plugin's screens kept in the config becomes the plugin's own state. Logs channels become text
+  // channels only managers post in (webhooks still do); one with a CloudLink bridge stays open as it was
+  d => {
+    const has = (t, c) => d.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+    if (!has('channels', 'parent_id')) d.exec('ALTER TABLE channels ADD COLUMN parent_id INTEGER REFERENCES channels(id) ON DELETE CASCADE');
+    if (!has('channels', 'post')) d.exec('ALTER TABLE channels ADD COLUMN post TEXT');
+    if (!has('messages', 'app')) d.exec('ALTER TABLE messages ADD COLUMN app TEXT');
+    d.exec(`CREATE INDEX IF NOT EXISTS channels_parent ON channels(parent_id, last_message_id) WHERE parent_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS dynamic_views (channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE, plugin TEXT NOT NULL, view TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL);`);
+    const cfgOf = s => { try { return JSON.parse(s || '{}') || {}; } catch { return {}; } };
+    for (const ch of d.prepare("SELECT id, type, locked, config FROM channels WHERE type IN ('logs', 'game')").all()) {
+      const cfg = cfgOf(ch.config);
+      if (ch.type === 'logs') d.prepare("UPDATE channels SET type = 'text', locked = ? WHERE id = ?").run(cfg.mode === 'cloudlink' ? ch.locked : 1, ch.id);
+      else d.prepare("UPDATE channels SET type = 'dynamic', config = ? WHERE id = ?").run(JSON.stringify(require('./plugins/convert').fromGame(cfg)), ch.id);
+    }
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

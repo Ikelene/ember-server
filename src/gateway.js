@@ -76,7 +76,7 @@ function emit(communityId, obj, { except = null, filter = null, quiet = false } 
   if (cid || isChannels) {
     snap = C().snapById(communityId);
     if (!snap) return;
-    if (cid) { ch = snap.channels.find(x => x.cid === cid); if (!ch) return; }
+    if (cid) { ch = snap.byCid(cid); if (!ch) return; }
   }
   const memo = new Map();
   for (const sock of set) {
@@ -289,7 +289,7 @@ function attach(httpServer) {
   httpServer.on('upgrade', (req, socket, head) => {
     let p = ''; try { p = new URL(req.url, 'http://x').pathname; } catch { /* bad url */ }
     if (p === '/bot/gateway') return require('./bots').handleUpgrade(req, socket, head); // Discord-style bot gateway
-    if (p === '/game-gateway') return require('./game').handleUpgrade(req, socket, head); // Ember Link (Minecraft), PROTOCOL §18
+    if (p === '/plugin-gateway' || p === '/game-gateway') return require('./plugins').handleUpgrade(req, socket, head); // plugins that draw dynamic channels, PROTOCOL §18 (the old path: Ember Link before 0.3)
     if (p !== '/gateway') { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
   });

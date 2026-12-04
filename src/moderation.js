@@ -131,7 +131,7 @@ const json = s => { try { return s ? JSON.parse(s) : null; } catch { return null
 function reportView(r, snap) {
   const u = id => (id == null ? null : auth.userView(auth.userById(id)));
   const snapMsg = json(r.snapshot);
-  const ch = r.channel_id ? snap.channels.find(x => x.id === r.channel_id) : null;
+  const ch = r.channel_id ? snap.channel(r.channel_id) : null;
   return {
     id: String(r.id), kind: r.kind, status: r.status, reason: r.reason, created_at: r.created_at,
     reporter: u(r.reporter_id), target: u(r.target_user_id),
@@ -150,7 +150,7 @@ function createReport(sid, me, body = {}) {
     const id = String(body.message_id);
     if (!/^\d{1,15}$/.test(id)) throw err('message_not_found', 404);
     const m = db.get('SELECT * FROM messages WHERE id = ?', Number(id));
-    const ch = m && snap.channels.find(x => x.id === m.channel_id);
+    const ch = m && snap.channel(m.channel_id);
     if (!ch || !snap.canView(ch, me.id) || m.system) throw err('message_not_found', 404);
     if (m.user_id != null && Number(m.user_id) === Number(me.id)) throw err('cannot_report_yourself');
     const open = db.get("SELECT id FROM reports WHERE community_id = ? AND reporter_id = ? AND message_id = ? AND status = 'open'", c.id, me.id, m.id);

@@ -1019,22 +1019,23 @@ Also ported from Nookara with the same paths and shapes (details in the sections
 | YouTube (§15) | `POST /yt/:id/prepare`, `GET /yt/:id/status`, `POST /yt/:id/save`, `GET /yt/stream/:id` |
 | Discord / Fluxer bridge (§16) | `GET/PATCH /bridge/settings`, `GET /bridge/platforms`, `GET /bridge/:platform/guilds`, `GET/PUT/PATCH/DELETE /bridge/servers/:sid`, `PUT /bridge/servers/:sid/channels/:cid` |
 | CloudLink (§17) | `GET /channels/:cid/cloudlink`, `POST /channels/:cid/cloudlink/reconnect` |
-| Ember Link / Minecraft (§18) | `/game/*` |
+| Plugins and dynamic channels (§18) | `/dynamic/*`, `/plugins/*` |
+| Forum posts (§6.8) | `/channels/:cid/posts` |
 
 ### 6.1 Channel types
 
-`type` is one of `text`, `voice`, `logs`, `roles`, `welcome`, `link`, `starboard`, `game` (Ember Link, §18). Anything else is `text`. `config` is validated and cleaned per type (Manage channels; the response shows the cleaned value):
+`type` is one of `text`, `voice`, `forum` (§6.8), `roles`, `welcome`, `link`, `starboard`, `dynamic` (drawn by a plugin, §18). Two older names still work when a channel is made: `logs` is a `text` channel with `locked: true`, `game` a `dynamic` one. Anything else is `text`. `config` is validated and cleaned per type (Manage channels; the response shows the cleaned value):
 
 | type | `config` | posting |
 |---|---|---|
 | `text` | `{}` | needs Send (and not locked) |
 | `voice` | `{ allow_call_in, user_limit 0–99 }` | no chat |
-| `logs` | `{}` - webhooks post here (§13); or a CloudLink bridge `{ mode: "cloudlink", url, room, username }` (§17) | only Manage messages (and webhooks / bots with the permission); a CloudLink channel: needs Send (and not locked) |
 | `welcome` | `{ allow_chat, join: [template…], leave: [template…] }`; a template contains `{user}` (and may use `{server}`, `{count}`), ≤ 20 of ≤ 200 chars, others are dropped | Manage messages, unless `allow_chat`; the instance posts a system line (`sys_kind` `join` / `leave`, with the `subject` account) here when someone joins or leaves, using the templates or a built-in default |
 | `link` | `{ url }` (http/https, else `400 bad_link`) | no chat |
 | `roles` | `{ items: [{ rid, price 0–1000000, desc ≤ 200, cat?, color? }] ≤ 25, categories?: [{ id (1–12 letters/digits), name ≤ 40, style: "cards" \| "buttons" }] ≤ 10 }`, roles must be below yours and not Administrator (`shop_admin_role`), needs Manage roles. Order is the array order. `cat` names a category (unknown ones are dropped: the role shows first, with no category); `color` (`#rrggbb`) is the role's colour in this shop only. `GET /channels/:cid/shop` returns `categories` and each item's `cat` / `color` | no chat |
-| `starboard` | `{ watch: [cid…] (none = every text/welcome/logs channel), min 1–100 (default 3) }` | no chat |
-| `game` | `{ game, instance, purpose, events, address, show_players, show_server_tag }` (§18.3); not set up = managers only, `console` = Manage server only | only `purpose: "chat"` (needs Send) |
+| `starboard` | `{ watch: [cid…] (none = every text/welcome channel), min 1–100 (default 3) }` | no chat |
+| `forum` | `{ tags: [{ id, name, color? }] }` (20); posts are in §6.8 | no chat of its own |
+| `dynamic` | `{ plugin, plugin_name, plugin_icon, app, mode, access, readonly }` (§18.10); no plugin = managers only, `access: "managers"` = Manage server only | while `mode` is `chat` and not `readonly` |
 
 A locked channel always needs Manage messages. `can_post` in `GET /servers/:sid` reflects all of this.
 
@@ -1262,6 +1263,30 @@ Servers that advertise `features.server_profiles` let a member look different on
 
 The member object (member lists, `chat_member_update`) carries `profile: { pfp?, banner?, color?, bio?, pronouns? }` with only the fields that are set, and no `profile` at all for someone using their global one. On a server with its own accounts a local account's account profile (4.1) is what sits underneath: the member's `profile` is that, with the fields set for this server only on top. Clients show those instead of the person's account profile on this server (avatars and name colours in the member list and messages, and their profile card).
 
+### 6.8 Forums
+
+A channel of type `forum` holds **posts**. A post is a channel of its own (`type: "text"`) with the forum as its parent: messages, pins, reactions, search, read state and notifications work in it by its `cid` like in any text channel. It has no permissions of its own: who sees the forum sees its posts, and who may send messages in the forum may write in them. `features.forums: true`.
+
+In `GET /servers/:sid` posts are in `channels` next to the rest, with two more fields, and belong under their forum instead of in the channel list:
+
+```js
+{ cid, type: "text", name, forum: "<forum cid>", can_post, unread, mentions, …,
+  post: { by: user | null, count, pinned, locked, tags: [{ id, name, color? }], created_at, active_at, joined } }
+```
+
+Not all of them: the pinned ones, the 30 with the newest messages, and the ones with something unread where I wrote. The forum has `tags`, `can_create` (may I start a post) and `more` (there are older ones). `joined`: I made it or wrote in it. A `chat_channels_update` has no posts; keep the ones you have.
+
+| Route | Who | |
+| --- | --- | --- |
+| `GET /channels/:cid/posts?before=&q=&tag=` | can view the forum | `{ posts, more }`, newest activity first, 30 at a time. `before` = the `last_message_id` of the last one you have, `q` searches titles, `tag` is a tag id |
+| `POST /channels/:cid/posts { name, message, tags?, attachments?, sticker? }` | Send messages in the forum; in a `locked` forum only Manage messages | `{ cid, channel, message }`. A post starts with its first message (`empty_message`, `name_required`). 10 per 10 minutes (`429`), 5 tags, 10000 posts per forum (`too_many_posts`). AutoMod reads the title too |
+| `PATCH /channels/:cid { name?, tags?, pinned?, locked? }` on a post | its author: title and tags, while it isn't locked. Manage messages or Manage channels in the forum: everything | `{ channel }` |
+| `DELETE /channels/:cid` on a post | its author, or a moderator as above | |
+
+Events: `chat_forum_post { server, channel: <forum cid>, post, created? }` (made or changed; `post` is the channel object without the fields that are one person's own) and `chat_forum_post_delete { server, channel, cid }`. A forum can't become another type while it has posts (`409 forum_has_posts`); deleting it deletes them.
+
+Bots see a forum as Discord's channel type 15 with `available_tags`, and posts as threads (type 11 with `parent_id`), with `THREAD_CREATE`, `THREAD_UPDATE` and `THREAD_DELETE`.
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.
@@ -1304,7 +1329,8 @@ New events:
 - `instance_update { settings: <public subset>, voice_quota? }`: `voice_quota: { cap_minutes (null = unlimited), used_minutes }` is sent to instance admins only, after each refresh of the voice quota (§19.4).
 - `instance_restarting {}`
 - `chat_shop_update { server, channel, rid, status }`: your pay request for a shop role was `paid` (role granted), `declined` or `expired` (§6.1).
-- Ember Link: `game_status`, `game_console`, `game_linked`, `game_unlinked` (§18.4).
+- Forums: `chat_forum_post`, `chat_forum_post_delete` (§6.8).
+- Plugins: `dynamic_view`, `dynamic_log`, `dynamic_status`, `dynamic_refresh`, `plugin_linked`, `plugin_unlinked` (§18.11).
 
 **Fan-out** is per community. Each socket subscribes to the communities its user belongs to, and a member only receives an event if they can view its channel. Instances don't relay human presence: the client gets Nookara users' presence from its Nookara home socket (Manage users holders can still ask which clients a member is connected with, §7.1). Bot presence is instance-local (section 14).
 
@@ -1425,7 +1451,7 @@ Import rules:
 - `v:` principals keep their identity. `l:` principals from another instance become **name-only authors**: `author_name` and `author_avatar` are set and there is no account.
 - On a nookara-mode instance, members whose principal is `v:` are recreated as members with their roles.
 - `bots.jsonl`: the server's bots, one per line: `{ id, username, display_name, pfp, description, public, owner, owner_username, created_at, token_hashes, gallery?, commands }`. `token_hashes` (SHA-256 hex of the bot's tokens, never a token) is filled only when the exporter owns the bot or is an instance admin, and is used only by an admin's import (§5a "Bots move too").
-- Channel `config` of the typed channels (§6.1) is carried over: link `url`, welcome templates, starboard `watch` (channel ids remapped) and shop `items` (role ids remapped), CloudLink settings of `logs` channels (re-validated, at most 3) and `game` channel settings (purpose, events, address, …; the Minecraft link itself does not travel: `instance` becomes null, so the channel needs a server picked again).
+- Channel `config` of the typed channels (§6.1) is carried over: link `url`, welcome templates, starboard `watch` (channel ids remapped) and shop `items` (role ids remapped), forum tags, CloudLink settings of `text` channels (re-validated, at most 3) and what a plugin keeps with its `dynamic` channel (the plugin itself does not travel: it has to be linked and picked again). Forum posts travel with their messages.
 
 ---
 
@@ -1641,7 +1667,7 @@ Nookara staff can ban an instance by key (`ik_…`) or by url host (`chat.exampl
 
 ## 13. Webhooks
 
-Management (needs Manage channels; only `text` and `logs` channels): `GET /channels/:cid/webhooks` → `{ webhooks: [ { wid, name, avatar, channel, url, created_by, created_at } ] }`; `POST /channels/:cid/webhooks { name }` (30 per community, `too_many_webhooks`); `PATCH /hooks/:wid { name?, avatar?, new_token?, channel? }`; `DELETE /hooks/:wid`; `POST /hooks/:wid/avatar` (multipart `file`). `url` is built from the instance's `public_url`:
+Management (needs Manage channels; only `text` channels; for one that only webhooks and managers post in, lock it): `GET /channels/:cid/webhooks` → `{ webhooks: [ { wid, name, avatar, channel, url, created_by, created_at } ] }`; `POST /channels/:cid/webhooks { name }` (30 per community, `too_many_webhooks`); `PATCH /hooks/:wid { name?, avatar?, new_token?, channel? }`; `DELETE /hooks/:wid`; `POST /hooks/:wid/avatar` (multipart `file`). `url` is built from the instance's `public_url`:
 
     POST INSTANCE/api/v1/webhooks/:wid/:token
 
@@ -1900,12 +1926,12 @@ Bridged people are not members here. They have no roles or permissions, can't be
 
 ## 17. CloudLink bridge
 
-A `logs` channel can join a **CloudLink 4** chat instead of being a webhook channel: `config = { mode: "cloudlink", url, room, username }` (Manage channels).
+A `text` channel can join a **CloudLink 4** chat: `config = { mode: "cloudlink", url, room, username }` (Manage channels).
 
 - `url`: `ws:` / `wss:` only, no credentials, ports 80 / 443 only (`cl_bad_url`, `cl_bad_port`); empty = `wss://ikelene.net/cl/` (the official server). Refused (`cl_private_address`): `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.lan`, `*.home.arpa`, numeric host spellings, and any private / loopback / link-local / metadata / reserved address (the same rules as link previews, §6.3, IPv4 and IPv6). The host is resolved again on **every connect** with a lookup that refuses the connection when *any* address is private, so DNS rebinding cannot reach the LAN. `EMBER_DEV=1` lifts the address and port rules (development only).
 - `room` ≤ 60 chars (empty = the main chat), `username` ≤ 40 (no `:`). With a room and no username the bridge uses `Ember`.
 - At most **3** CloudLink channels per community (`too_many_cloudlink_bridges`). The view adds `official: true` for the official URL.
-- Posting: unlike plain logs channels, a CloudLink channel is a chat — members with Send post (unless it is locked, then Manage messages).
+- Posting: members with Send post (unless it is locked, then Manage messages).
 
 The instance holds one socket per channel: `{"cmd":"handshake"}`, then `setid` (username) and `link` (room) after each `statuscode`; ready after the last step (or 8 s). It pings every 30 s and reconnects with backoff (5 s doubling to 5 min, 10 min after an address refusal).
 
@@ -1915,84 +1941,189 @@ The instance holds one socket per channel: `{"cmd":"handshake"}`, then `setid` (
 
 Routes (Manage channels, CloudLink channels only, else `400 not_a_cloudlink_bridge`): `GET /channels/:cid/cloudlink` and `POST /channels/:cid/cloudlink/reconnect` → `{ status: { mode, url, room, username, official, state: "connecting" | "handshaking" | "connected" | "waiting" | "off" | "stopped", error, since, retry_at, online, users: [name…], last_in, last_out, skipped } }` (`off` + `error: "over_limit"` for a 4th channel).
 
-## 18. Ember Link (Minecraft)
+## 18. Plugins and dynamic channels
 
-The `game` channel type links a Minecraft server ("Ember Link" plugin / mod) to the community. The plugin keeps **one outbound WebSocket** per root (a Velocity proxy, or a standalone Paper / Spigot / Fabric / Forge server) to the instance - no open ports needed.
+A `dynamic` channel is drawn by a **plugin**: a program that runs somewhere else and connects to this homeserver. The plugin says what the channel looks like as a tree of parts ("Ember UI"), and the same channel can be a page with inputs and buttons one moment and a chat the next. Everyone who has it open sees the change at once.
 
-### 18.1 Connecting: `bonfire server <url>`
-1. The server owner runs `bonfire server https://chat.example.com` in the server console. The plugin stores the URL and connects to `wss://chat.example.com/game-gateway?v=1` (`http://` → `ws://`).
-2. Once identified, an unlinked server shows up in the instance's **Connected game servers** list (`GET /api/v1/game/connected`, Manage server) — with its MOTD, icon, version, player count and **pairing tag** (printed in its console on startup, so the admin can tell servers apart).
-3. A community admin creates a game channel (it starts "not set up", visible only to managers) and **picks the server from the list** (`POST /api/v1/game/connected/:iid/link { cid }`). The channel gets the server; the admin picks the purpose (info / console / chat).
-4. Alternative (Nookara's flow, kept): a claim code. `POST /api/v1/game/claims { sid, cid? }` → `{ code: "XXXX-XXXX", command: "bonfire link XXXX-XXXX", expires_at }` (10 minutes, 10 per hour per user); running the command in the console links the server whose console ran it.
+It is data, never HTML. A client draws the parts with its own controls, so a client without a web view needs no HTML parser, and a plugin can't put a script or a tracker in someone's client. Ember Link (Minecraft) is one of these plugins; nothing in this section is special to it except 18.9.
 
-### 18.2 Gateway frames
-Every frame is a JSON text frame `{ "op": "<name>", "d": { … }, "id"?: <n> }`, at most 64 KB (bigger closes with 1009; binary closes 4001).
+`features.dynamic_ui` is the version of the parts list (now `1`). Clients skip a part they don't know and draw what is in it when it has `children`.
 
-| direction | op | d |
-|---|---|---|
-| server → game | `hello` | `{ v: 1, nonce, heartbeat_ms: 30000 }` |
-| game → server | `identify` (within 15 s) | `{ v: 1, key: <b64 SPKI DER Ed25519, 44 bytes>, sig: <b64 Ed25519 over "bonfire-gw-v1|<nonce>|<iid>">, iid, platform: paper\|spigot\|fabric\|velocity\|forge, software, mc_version, mod_version, listing: public\|private, motd: [segment], icon_sha256?, max_players, online_mode, public_address, features: { chat, events, console, console_exec } }` |
-| server → game | `ready` | `{ iid, pairing_tag, linked: { server_name, sid, linked_by, linked_at } \| null, icon_needed, relay: { chat, events }, console_stream, limits: { frames_per_s: 30, chat_per_10s: 20 } }` |
-| game → server | `heartbeat` `{ seq }` | answered with `heartbeat_ack { seq }` |
-| game → server | `status` | `{ online, version, motd, players: { online, max, list: [ { uuid, name, display?, server? } ≤ 100 ] }, tps, uptime_s, backends?: [ { name, online, version, motd, players } ] }` |
-| game → server | `icon` | `{ png: <b64> }` (PNG ≤ 48 KB, ≤ 1024 px) when `ready.icon_needed` |
-| game → server | `chat` | `{ uuid, name, display, text ≤ 512, server?, bedrock?, skin? }` (linked only; 20 per 10 s, beyond that one "skipped" line a minute) |
-| game → server | `event` | `{ kind: join\|leave\|death\|advancement\|switch\|server_start\|server_stop\|backend_up\|backend_down, uuid, name, display, text?, advancement?: { id, title, frame }, from?, server?, skin? }` |
-| game → server | `console.log` | `{ lines: [ { t, level, logger, msg } ] }` (10 frames / s, 40 lines / s kept, a ring of 1000 lines per server) |
-| game → server | `console.command` | `{ t, source: console\|rcon, by, command }` (typed on the server; audited as `[CONSOLE] …` / `[RCON] …`, status `local`) |
-| server → game | `console.exec` | `{ req, command, by }`; answered with `console.result { req, ok, output: [line ≤ 100], truncated?, error? }` within 10 s |
-| server → game | `chat` | `{ id, channel, author: { username, color, bot, webhook, bridge? }, segments: [segment ≤ 400 chars], reply: { author, text } \| null }` (synced-chat channels; never for messages from Minecraft) |
-| server → game | `config` | `{ relay: { chat, events }, console_stream }` whenever what the channels need changes |
-| game → server | `link` `{ code }` (with `id`) | answered `link_result { ok, server_name? , error?: invalid_code\|expired\|not_allowed\|already_linked\|too_many_instances\|rate_limited }` (5 per 10 min) |
-| server → game | `linked` | `{ server_name, sid, linked_by }` (after a code or an admin's pick) |
-| game → server | `unlink` | `bonfire unlink confirm` in the console |
-| server → game | `unlinked` | `{ by: ember\|console, username }` |
-| server → game | `error` | `{ code: rate_limited\|not_linked\|bad_op, message, fatal: false }` |
+### 18.1 Connecting
 
-**Skins.** `skin` (optional, on `chat` and `event`) is the player's skin texture URL from their profile, `https://textures.minecraft.net/texture/<hex>` and nothing else (anything else is ignored). With sharp installed the instance downloads that one texture (4 s, 256 KB, once per texture), cuts out face + hat, enlarges it to 64×64 and serves it as `/uploads/game-heads/<hex>.png`; that is the message's avatar. It is what makes heads work on offline-mode servers, where mc-heads.net can't find the skin. Without `skin` (an older mod) the instance asks Mojang's session server for the skin of a real (v4) UUID once per 10 minutes and renders that the same way. Without sharp, or when both fail, the avatar is `https://mc-heads.net/avatar/<uuid or name>/64` as below. Frames are posted in order even while a texture downloads.
+`wss://HOST/plugin-gateway?v=2`, one outbound socket per plugin. Frames are JSON text `{ op, d, id? }`, at most 64 KB. A frame sent with an `id` is answered with `{ op: "ok", id, d }` or `{ op: "error", id, d: { code, message, path?, op } }`; `path` says where in a view the mistake is (`view.body[2].id`). Without an `id` only errors come back.
 
-A **segment** is `{ text, color?: "#rrggbb", b?, i?, u?, s?, code?, link?: https URL, hover? }`. MOTDs are cleaned to 2 lines / 120 characters, no links.
+1. Server: `hello { v, nonce, heartbeat_ms }`.
+2. Plugin, within 15 s: `identify { v: 2, key, sig, app, name, about?, listing?, icon_sha256? }`
+   - `key`: its own Ed25519 public key, SPKI DER in base64. Made once and kept: the key is who the plugin is. The first use is trusted.
+   - `sig`: the signature (base64) over `bonfire-gw-v1|<nonce>|<iid>`. `iid` = `g` + the first 16 hex digits of `sha256(key)`.
+   - `app: { id, name, icon, version }`: the kind of plugin. `id` is `[a-z0-9-]`, at most 20; `discord`, `fluxer`, `matrix`, `cloudlink`, `github`, `spotify`, `rotur`, `nookara` and `ember` are taken. `icon` is a name from 18.5.
+   - `name` (80) and `about` (200): this one ("Survival server"). `listing: "private"` keeps it out of the list of connected plugins unless someone searches its code.
+3. Server: `ready { v, ui, iid, pairing_tag, linked: { server_name, sid, linked_by, linked_at } | null, icon_needed, channels: [channel], limits }`. A `channel` is `{ cid, name, topic, mode, access, state, drawn }`; `drawn: false` means it has no view yet.
+4. `heartbeat {}` every `heartbeat_ms` → `heartbeat_ack`. When `icon_needed`: `icon { png }` (base64, at most 48 KB and 1024 px).
 
-**Identity (trust on first use).** `iid = "g" + first 16 hex of sha256(SPKI DER)`; pairing tag = the top 30 bits of sha256 bytes 8–11 as 6 Crockford characters shown `XXX-XXX`. The first identify with a key creates the identity; later ones must sign with the same key (the iid is derived from it). One session per iid: a newer one closes the older with 4006.
+The **pairing tag** (`ABC-123`) comes from the key (bits 64–93 of `sha256(key)`, six Crockford digits). Show it in the plugin's own console, so people can tell it is theirs in Ember's list.
 
-**Limits.** 10 open sockets per address; a token bucket of 30 frames / s (burst 60): excess frames are dropped (one `error rate_limited` per 5 s) and **10 s** of sustained excess closes the socket (4005). New identities: **5 per address per day**, 200 per hour on the instance (4008). Addresses are only kept as salted hashes (`EMBER_TRUST_PROXY=1` takes `X-Forwarded-For`).
+Close codes: 4001 malformed, 4002 no identify in time, 4003 bad key or signature, 4004 banned, 4005 too many frames for 10 s, 4006 a newer connection of the same key took over, 4007 unknown protocol version, 4008 too many connections or new keys from this address, 4009 app id not allowed. Don't reconnect after 4003, 4004, 4006, 4007 and 4009; otherwise back off up to a minute. A plugin that stops for good sends `offline {}` first, or it counts as online for another minute.
 
-**Close codes:** 4000 server error, 4001 malformed / identify first / binary, 4002 identify timeout, 4003 bad key / signature, 4004 banned, 4005 rate limited, 4006 replaced by a newer session, 4007 unsupported protocol version, 4008 too many connections / new servers from this address, 1001 instance shutting down.
+### 18.2 Linking
 
-The connected list only shows sessions that are identified, unlinked, not banned, sent a heartbeat or status in the last 3 minutes and have been up for 10 s; `listing: "private"` servers only show for their pairing tag; the unfiltered list shows at most 20 per address. A server is marked offline 60 s after its socket closes (at once after `server_stop`).
+A plugin belongs to one community at a time (at most 25 per community), and draws the dynamic channels it is picked for there.
 
-### 18.3 Game channels
-`config = { game: "minecraft", instance: iid | null, purpose: "info" | "console" | "chat" | null, events: { join, leave, death, advancement, switch, server } (default all true), address ≤ 120, show_players, show_server_tag }` (Manage channels; `instance` must be linked to this community, `instance_not_linked`; `purpose: "console"` needs Manage server; `bad_purpose`, `bad_game`). The view adds `setup` (instance and purpose set), `instance_name`, `platform`, and `address` falls back to the server's `public_address`.
+- A new dynamic channel has no plugin. Who has **Manage server** sees a page there that links one: the community's own plugins, the connected ones nobody has yet (with a search for the pairing tag), and a button for a link code. The homeserver makes that page out of the same parts, with ids that start with `$`, so clients need nothing for it.
+- With a code: the plugin sends `link { code }` → `link_result { ok, server_name?, error? }` (`invalid_code`, `expired`, `already_linked`, `too_many_instances`, `not_allowed`, `rate_limited`). Codes work once and for 10 minutes.
+- Linked: `linked { server_name, sid, linked_by }`, then `channel.attached` for the channel it was linked from.
+- `unlink {}` (the plugin leaves by itself) and Server settings > Plugins → `unlinked { by: "console" | "ember", username }`.
 
-- **Visibility**: not set up → only Manage channels / Manage server / Administrator; `console` → **Manage server only** (even over Manage channels and channel permissions); otherwise the normal rules.
-- **Posting**: only `chat` channels take messages (Send, like a text channel). Their messages go to the game (`chat` frame); the game's `chat` / `event` frames are posted with `postBridged` as `{ bridge: "minecraft", username: display name, pfp: https://mc-heads.net/avatar/<uuid or name>/64, bridge_from: the Velocity backend (when show_server_tag) }`; events carry `sys_kind` `mc_join`, `mc_leave`, `mc_death`, `mc_adv`, `mc_switch`, `mc_start`, `mc_stop` and respect the channel's `events` switches. Nothing from the game pings (`@` gets a zero-width space). Unlinking posts a system line (`mc_unlink`).
-- A community links at most 10 servers (`too_many_instances`).
+Frames about channels: `channel.attached <channel>` (draw it now), `channel.updated <channel>` (name or topic), `channel.detached { channel }`.
 
-### 18.4 REST (`/api/v1/game/*`, same shapes as Nookara's `/chat/game/*`; `sid` may be omitted where it is a query / body field while the homeserver has one server; `400 sid_required` with several)
+### 18.3 Drawing
 
-| route | who | result |
-|---|---|---|
-| `GET /game/downloads` | public | `{ version: null, modrinth_url: "", files: {} }` (the instance doesn't host plugin builds) |
-| `GET /game/connected?sid=&tag=&q=&page=` (alias `/game/unclaimed`) | Manage server, 30 / min | `{ instances: [ { iid, platform, mc_version, motd, icon, players: { online, max }, pairing_tag, connected_at } ], total, page, pages, tag_match }` (20 per page) |
-| `POST /game/connected/:iid/link { sid?, cid? }` | Manage server | links a connected, unlinked server (`not_connected` 404, `already_linked` 409, `too_many_instances`); `cid` = a game channel without a server that gets it → `{ instance }` |
-| `POST /game/claims { sid?, cid?, hint? }` | Manage server | `{ code, command, expires_at }` |
-| `GET /game/claims/:code` | the creator | `{ state: "pending", expires_at }` / `{ state: "linked", instance, hint }` / `{ state: "expired" }` (`claim_not_found` 404) |
-| `GET /game/servers/:sid/instances` | Manage channels | `{ instances: [ instance ] }` |
-| `DELETE /game/servers/:sid/instances/:iid` | Manage server | unlink → `{ ok: true }` |
-| `GET /game/channels/:cid/status` | can view the channel | `{ instance, status, online, last_seen, connected, features }` (info channels with `show_players: false` drop the player list) |
-| `GET /game/channels/:cid/console?before=<seq>` | can view (console = Manage server) | `{ lines: [ { seq, t, kind: "log", level, logger, msg } \| { seq, t, kind: "command", source: "bonfire"\|"console"\|"rcon", by, command, status? } ], has_more }` (200 per page) |
-| `POST /game/channels/:cid/console { command }` | Manage server, 10 per 10 s | `{ ok: true, output, truncated }` / `{ ok: false, error: offline\|timeout\|console_disabled\|…, output? }`; every command is in the audit log |
-| `GET /game/servers/:sid/audit?before=<id>` | Manage server | `{ entries: [ { id, kind: link\|unlink\|command, command, status: sent\|ok\|error\|timeout\|denied\|local, output_preview, user: { id, username, pfp } \| null, instance, instance_name, created_at } ], has_more }` (50 per page) |
+`view.set { channel, view }` draws the channel for everyone. The homeserver keeps the last view, so it stays there while the plugin is away (clients say it is offline and buttons answer `plugin_offline`). Send it as often as you like: one view per 250 ms goes out, the newest wins, and the same view again costs nothing.
 
-An **instance** object is `{ iid, platform, software, mc_version, mod_version, name, motd, icon, public_address, online, last_seen, linked_by, linked_at, pairing_tag, backends?, channels?: [ { cid, name, purpose } ] }`.
+`view.set { channel, view, user }` draws it for one person (`user` = an `id` from an action): it covers the channel for them alone until `view: null` takes it away, they close it, or an hour passes.
 
-**Gateway events** (instance gateway, §7): `game_status { server, channel, instance, status, online, last_seen }` (per game channel, debounced 2 s; online / offline at once), `game_console { server, channel, instance, lines }` (console channels), `game_linked { server, instance, claim?, hint? }`, `game_unlinked { server, instance }`. Channel events only reach members who can view that channel.
+`channel.state { channel, state }` keeps an object (at most 8 KB) with the channel. It comes back in `ready` and `channel.attached`, so a plugin needs no storage of its own. It survives the plugin being swapped for another of the same `app.id`, and exports.
 
-**Retention**: unlinked identities not seen for **30 days** (and not connected) are deleted hourly, with icons nobody uses; audit entries are kept a year. Discovery shows `features.minecraft: true`.
+A view is one of:
 
-**The plugin side** (Ember Link 0.2.0+, `minecraft-mod/`): `bonfire server <url>` stores the instance as `server=` in `config.properties` and connects to `<ws(s) of url>/game-gateway?v=1` (a path prefix is kept, `bonfire server nookara` goes back to `wss://velora.ikelene.net/chat/game-gateway`); everything else (frames, identity, claim codes, `bonfire link` / `bonfire unlink confirm`) is unchanged. It prints the pairing tag and the instance it is connected to, and "waiting for an admin to pick this server" while unlinked.
+```js
+{ mode: "ui",   access?, settings?, title?, body: [part] }
+{ mode: "chat", access?, settings?, readonly?, placeholder?, notice?: { tone, text }, header?: [part] }
+```
 
----
+- `access`: `"everyone"` (the default: whoever the channel's own permissions let in) or `"managers"` (Manage server only: the channel is hidden from everyone else). A plugin can never open a channel the permissions close.
+- `mode: "chat"`: an ordinary Ember chat with the plugin in it (18.6). `readonly: true`: only the plugin writes. `notice` and `header` sit above the messages.
+- `settings: true`: managers get a settings button. Pressing it is the action `$settings`; answer with a personal view.
+
+Limits: 48 KB, 300 parts, 8 levels deep. A view with a mistake in it is refused whole (`bad_view`) and the last good one stays.
+
+### 18.4 Parts
+
+Every part is `{ type, … }`. Any of them may have `only: "managers"`: it is taken out on the homeserver before the view goes to anyone else. Unknown fields are dropped.
+
+**Text** is a string, or a list of pieces `[{ text, color?: "#rrggbb", b?, i?, u?, s?, code?, link? }]`. It is never markdown, so there is nothing to parse. `tone` is `neutral`, `accent`, `success`, `warning` or `danger`. `icon` is a name from 18.5. Ids are `[A-Za-z0-9_.:-]`, at most 64, start with a letter, digit or `_`, and are used once per view.
+
+| Layout | |
+| --- | --- |
+| `column` / `row` | `children`, `gap` (`none`, `small`, `medium`, `large`), `align` (`start`, `center`, `end`, `stretch`); `row` also `justify` (`start`, `center`, `end`, `between`) and wraps when it is too narrow |
+| `grid` | `children`, `columns` 1–6 (fewer on a small screen), `gap` |
+| `card` | `title`, `subtitle`, `icon`, `image`, `pixelated`, `tone`, `badges`, `children`, `gap` |
+| `form` | `id`, `children`, `gap`: groups inputs with their buttons (18.7) |
+| `divider`, `spacer` | |
+
+| Content | |
+| --- | --- |
+| `heading` | `text`, `level` 1–3 |
+| `text` | `text`, `tone` (also `muted`), `size` (`small`, `normal`, `large`) |
+| `badge` | `text` (40), `tone` or `color`, `icon` |
+| `icon` | `icon`, `tone`, `size` |
+| `image` | `url`, `alt`, `width`, `height`, `pixelated` (enlarge without smoothing) |
+| `code` | `text`, `copy` (a copy button, on by default) |
+| `notice` | `text`, `title`, `tone` |
+| `fields` | `items: [{ label, value, icon }]` (50) |
+| `list` | `items: [{ value, title, text, image, pixelated, icon, tone, badges }]` (200), `layout` (`list`, `grid`), `empty`. With an `id` every item can be pressed and needs a `value` of its own; `confirm` as on buttons |
+| `progress` | `value`, `max` (100), `label`, `tone` |
+| `time` | `at` (ms since 1970), `style`: `relative` ("3 minutes ago"), `duration` ("3 h 12 min", counts up from `at`), `countdown`, `date`, `time`; `label`, `icon`. Clients keep it up to date themselves |
+| `log` | `id`, `empty`, `tall`: lines sent with `log.append` (18.8) |
+
+| Inputs | all have `id`, `label`, `hint`, `required`, `disabled` |
+| --- | --- |
+| `input` | `value`, `placeholder`, `multiline`, `min_length`, `max_length` (500, at most 4000), `history` (Up brings back what was sent) |
+| `number` | `value`, `placeholder`, `min`, `max`, `step` |
+| `slider` | `value`, `min` (0), `max` (100), `step` |
+| `toggle` | `value` |
+| `select`, `radio` | `options: [{ value, label, hint, disabled }]` or plain strings (100, radio 25), `value`, `placeholder` |
+| `checkboxes` | `options` (25), `value: [value]`, `min`, `max` |
+
+There is no password input on purpose: other people's plugins have no business asking for one.
+
+**`button`** has a `label` (80), an `icon`, a `style` (`primary`, `secondary`, `danger`, `link`), `disabled`, and exactly one of:
+- `id`: the plugin hears about it. `value` goes along, `submit: false` leaves the inputs out, `confirm: { title, text, button }` asks first.
+- `url`: opens an http(s) address (clients show where it goes first, as with any link).
+- `copy`: puts this text on the clipboard.
+
+### 18.5 Icons
+
+Names from [Lucide](https://lucide.dev): `alert-triangle`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-up`, `award`, `bar-chart`, `bell`, `book-open`, `bookmark`, `bot`, `box`, `bug`, `calendar`, `camera`, `check`, `chevron-right`, `circle`, `clock`, `cloud`, `code`, `coffee`, `coins`, `copy`, `cpu`, `credit-card`, `crown`, `database`, `download`, `external-link`, `eye`, `file`, `flag`, `flame`, `folder`, `gamepad-2`, `gift`, `git-branch`, `globe`, `hammer`, `hard-drive`, `hash`, `headphones`, `heart`, `help-circle`, `home`, `image`, `info`, `key`, `layers`, `lightbulb`, `link`, `list`, `lock`, `log-in`, `log-out`, `mail`, `map`, `map-pin`, `megaphone`, `message-circle`, `mic`, `minus`, `monitor`, `moon`, `music`, `network`, `package`, `palette`, `pause`, `pencil`, `phone`, `pickaxe`, `pin`, `play`, `plug`, `plus`, `power`, `puzzle`, `radio`, `refresh-cw`, `rocket`, `save`, `scroll-text`, `search`, `send`, `server`, `settings`, `shield`, `shopping-cart`, `shuffle`, `skull`, `sparkles`, `square`, `star`, `stop-circle`, `sun`, `sword`, `swords`, `tag`, `terminal`, `thermometer`, `thumbs-down`, `thumbs-up`, `ticket`, `timer`, `trash-2`, `trophy`, `tv`, `unlink`, `upload`, `user`, `user-plus`, `users`, `video`, `volume-2`, `wifi`, `wrench`, `x`, `zap`. Another name is dropped; a client without one of them shows no icon.
+
+### 18.6 A plugin's messages
+
+In a channel whose view is `mode: "chat"` (else `not_a_chat`):
+
+- `message.send { channel, author: { name, avatar?, color?, badges? }, text, reply_to?, style?, icon?, tone?, ui? }` → `ok { id, channel }`. As anyone: the name, picture, name colour and up to 5 badges are the plugin's. `text` is ordinary message text (markdown works), and nothing in it pings. `style: "event"` is one quiet line with an `icon` instead of a message ("Steve joined the game"). `ui` is up to 40 parts under it, without `only`. An `avatar` at `https://textures.minecraft.net/texture/…` becomes the head of that Minecraft skin.
+- `message.edit { id, text?, style?, icon?, tone?, color?, badges?, ui? }`: what isn't there stays, `null` takes it away. Only `text` marks it as edited. `message.delete { id }`. Only its own messages.
+
+40 sends and edits per 10 s per plugin.
+
+In the message object such a message has `author.bridge` = the plugin's `app.id`, `author.webhook: true`, and `app: { id, name, plugin, color?, badges?, style?, icon?, tone?, ui? }`.
+
+What people do in the channel reaches the plugin as `message { id, channel, author: { id, username, display_name, avatar, color, bot, webhook, bridge? }, text, segments, attachments: [{ url, type, name }], reply: { id, author, text } | null }`, `message.edit` (the same) and `message.delete { id, channel }`. `text` is what was written, `segments` the same as pieces of text without markdown, mentions by name, at most 400 characters. Its own messages and system lines don't come back.
+
+### 18.7 Actions
+
+Someone presses a button (or an item of a `list` with an `id`):
+
+`POST /api/v1/dynamic/channels/:cid/action { id, value?, values? }`. `values` has the inputs by id: the ones in the same `form`, or the ones in no form. The homeserver checks that this person can see that part, that it isn't disabled, and every value against its input, before the plugin hears anything: `400 invalid_values { errors: { <id>: text } }`, `404 unknown_action` (the view changed: fetch it again), `409 action_disabled`.
+
+Then the plugin gets `action { req, channel, message?, id, value, values, personal?, user: { id, username, display_name, avatar, color, manager } }` and answers within 10 s:
+
+`action.result { req, ok?, toast?, errors?, reset?, view? }`
+- `toast`: a short text or `{ text, tone }`. `errors: { <input id>: text }` shows next to the inputs. `reset: true` empties them.
+- `view`: a personal view for this person, or `null` to close theirs.
+
+The HTTP answer is `{ ok, toast?, errors?, reset? }`, or `409 plugin_offline`, `504 plugin_timeout`. 20 per 10 s and person (`429 rate_limited`). What managers press on a part or page that is theirs alone goes in the community's plugin log, with its values.
+
+### 18.8 Logs
+
+`log.append { id, lines: [{ text, label?, tone?, t?, key?, by?: { name, avatar? } }] }` adds lines to the `log` with that id in every channel of the plugin. `text` as in 18.4, `label` (16) is a small word in front ("WARN"), and a line with the `key` of an earlier one takes its place. `log.clear { id }`. The newest 1000 lines are kept in memory, 60 lines per second, 20 logs per plugin.
+
+Also: `info.update { name?, about?, listing?, app?: { name, icon, version } }`, and `audit { text }` for the community's plugin log (something done in the plugin's own console).
+
+### 18.9 Ember Link before 0.3
+
+`/game-gateway?v=1` takes the Minecraft plugin as it was: the same handshake, then its own `status`, `chat`, `event` and `console.*` frames. Its chat channels keep working with the settings they had. Pages (server info, console) need 0.3, and say so. New plugins don't use this.
+
+Channels of the old type `game` became `dynamic`; what they were set to is in their `state`. Asking for `type: "game"` makes a dynamic channel.
+
+### 18.10 REST
+
+| Route | Who | |
+| --- | --- | --- |
+| `GET /dynamic/channels/:cid` | can view it | `{ view, rev, personal: { view, rev } \| null, plugin: { iid, name, icon, app } \| null, online, last_seen, logs: { <id>: { lines, has_more } } }`, with only the parts they may see. `rev: 0` = made by the homeserver (no plugin yet, or nothing drawn) |
+| `POST /dynamic/channels/:cid/action` | can view it, scope `chat` | 18.7 |
+| `DELETE /dynamic/channels/:cid/personal` | can view it | closes their own personal view |
+| `GET /dynamic/channels/:cid/logs/:id?before=<seq>` | can see that log | `{ lines: [{ seq, t, text, label?, tone?, key?, by? }], has_more }`, 200 at a time |
+| `POST /dynamic/messages/:id/action` | can view the channel, scope `chat` | the same for `ui` on a message |
+| `GET /plugins/servers/:sid` | Manage channels | `{ plugins: [plugin], max }`. `plugin` = `{ iid, app, name, about, version, icon, online, last_seen, pairing_tag, linked_by, linked_at, channels: [{ cid, name, mode }] }` |
+| `DELETE /plugins/servers/:sid/:iid` | Manage server | unlinks it. Its channels go back to having no plugin, so only managers see them |
+| `GET /plugins/servers/:sid/audit?before=<id>` | Manage server | `{ entries: [{ id, kind: "link" \| "unlink" \| "action", command, status: "sent" \| "ok" \| "error" \| "timeout" \| "local", output_preview, user, instance, instance_name, created_at }], has_more }`, 50 at a time, kept for a year |
+| `GET /plugins/connected?sid=&tag=&q=&page=` | Manage server, 30 / min | `{ plugins: [{ iid, app, name, about, icon, pairing_tag, connected_at }], total, page, pages, tag_match }` |
+| `POST /plugins/connected/:iid/link { sid, cid? }` | Manage server | links it, and gives it that dynamic channel when it has no plugin. `not_connected` 404, `already_linked` 409, `too_many_plugins` |
+| `POST /plugins/claims { sid, cid? }` | Manage server, 10 / h | `{ code, command, expires_at }` |
+| `GET /plugins/claims/:code` | who made it | `{ state: "pending", expires_at }`, `{ state: "linked", plugin }` or `{ state: "expired" }` |
+
+Which plugin a channel has is its `config.plugin`: `PATCH /channels/:cid { config: { plugin: "<iid>" | null } }` (Manage server, `plugin_not_linked`). The rest of the config is what its view says and can't be set: `{ plugin, plugin_name, plugin_icon, app, mode, access, readonly }`.
+
+### 18.11 Gateway events
+
+| Event | |
+| --- | --- |
+| `dynamic_view { server, channel, rev, view, personal? }` | drawn again. Ignore a `rev` that isn't newer than yours. With `personal: true` it is only for you, counts on its own, and `view: null` ends it |
+| `dynamic_log { server, channel, id, lines, clear? }` | a line whose `seq` you have takes that one's place; `clear`: empty it first |
+| `dynamic_status { server, channel, online, last_seen }` | the plugin came or went |
+| `dynamic_refresh { server, channel }` | fetch `GET /dynamic/channels/:cid` again |
+| `plugin_linked` / `plugin_unlinked { server, plugin }` | the community's plugins changed |
+
+When `mode`, `access` or `readonly` change, `chat_channels_update` comes first, with each person's own `can_post`.
+
+### 18.12 A plugin in one file
+
+[`scripts/example-plugin.js`](scripts/example-plugin.js) (Node 22, nothing to install) is a working plugin and a small library: a setup page that turns the channel into a status page, a page with every part, or a chat.
+
+```
+node scripts/example-plugin.js --url https://chat.example.com --key example-plugin.pem
+```
 
 ## 19. Limits and tiers
 
@@ -2136,7 +2267,6 @@ Admin `GET /api/v1/instance/info` and admin `GET`/`PATCH /api/v1/instance/settin
       "sounds": true,
       "uploads": true,
       "backups": true,
-      "game_servers": true,
       "ember_link": true,
       "webhooks": true
     }

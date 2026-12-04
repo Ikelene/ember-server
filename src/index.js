@@ -50,7 +50,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./routes/botapi').register(app);
   require('./routes/commands').register(app);
   require('./bridge').register(app); // Discord / Fluxer / CloudLink bridges (PROTOCOL §16, §17)
-  require('./game').register(app);   // Ember Link / Minecraft (PROTOCOL §18)
+  require('./plugins').register(app);   // plugins and the dynamic channels they draw (PROTOCOL §18)
   await require('./youtube').init(); // optional yt-dlp player: detects the binary
 
   const server = http.createServer((req, res) => { app.handle(req, res); });
@@ -66,7 +66,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   const actual = server.address().port;
   config.setPort(actual);
   require('./bridge').init(); // bridge tables, message hooks, the owner's bot gateways, CloudLink sockets
-  require('./game').init();   // Ember Link tables, hooks, retention
+  require('./plugins').init();   // plugin tables, hooks, retention
   require('./profiles').start(); // keeps Nookara members' names / pictures current
   require('./push').start(); // push through a gateway (PROTOCOL §20)
   require('./voice-meter').start(); // voice minutes per server (PROTOCOL §19.0)
@@ -96,7 +96,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
     require('./interactions').stop();
     uploads.stopExpiry(); require('./chunked-uploads').stop();
     require('./bridge').shutdown();
-    require('./game').shutdown();
+    require('./plugins').shutdown();
     gateway.shutdown(1001, 'shutdown');
     require('./youtube').shutdown();
     config.unwatch();

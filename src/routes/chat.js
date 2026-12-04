@@ -2,6 +2,7 @@
 // Community REST API: same paths + response shapes as Nookara's routes/chat.js under /api/v1 (PROTOCOL §6).
 const { NOOKARA_ID_FIELD } = require('../compat');
 const C = require('../communities');
+const F = require('../forums');
 const uploads = require('../uploads');
 const { err, limiter } = require('../util');
 
@@ -104,6 +105,9 @@ function register(app) {
   app.post(v1('/servers/:sid/channels'), req => ({ channel: C.createChannel(req.params.sid, req.user, req.body) }));
   app.patch(v1('/channels/:cid'), req => ({ channel: C.updateChannel(req.params.cid, req.user, req.body) }));
   app.delete(v1('/channels/:cid'), req => { C.deleteChannel(req.params.cid, req.user); });
+  // a forum's posts (PROTOCOL §6.8); a post is a channel, so PATCH / DELETE /channels/:cid are its edit and delete
+  app.get(v1('/channels/:cid/posts'), req => F.list(req.params.cid, req.user, req.query));
+  app.post(v1('/channels/:cid/posts'), req => F.create(req.params.cid, req.user, req.body || {}, { scopes: req.scopes, origin: req.headers.origin, ua: req.headers['user-agent'] }));
   app.put(v1('/servers/:sid/categories/:name'), req => C.renameCategoryRoute(req.params.sid, req.user, req.params.name, req.body)); // (its overwrites and channels go along)
   app.put(v1('/channels/:cid/perms'), req => ({ channel: C.setChannelPerms(req.params.cid, req.user, req.body?.overwrites) }));
   app.post(v1('/channels/:cid/icon'), async req => {

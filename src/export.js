@@ -10,7 +10,7 @@ const auth = require('./auth');
 const C = require('./communities');
 const uploads = require('./uploads');
 const { ALL_PERMS, CHANNEL_BITS, upgradeRole, upgradeOverwrite } = require('./perms');
-const { err, normalizeOrigin, randHex, sha256, now, clean } = require('./util');
+const { err, normalizeOrigin, randHex, randId, sha256, now, clean } = require('./util');
 
 const FORMAT = EXPORT_FORMAT;
 const MAX_UNZIPPED = 2 * 1024 * 1024 * 1024;
@@ -43,12 +43,15 @@ function exportCommunity(sid, me) {
     ...[...o.members].map(([id, x]) => ({ type: 'member', id: auth.userById(id)?.principal, allow: x.allow, deny: x.deny }))].filter(x => x.id) : []);
   const emojis = db.all('SELECT * FROM emojis WHERE community_id = ? ORDER BY id', c.id).map(e => ({ eid: e.eid, name: e.name, animated: !!e.animated, file: localFile(`${origin()}/uploads/${e.file}`) }));
   const stickers = db.all('SELECT * FROM stickers WHERE community_id = ? ORDER BY id', c.id).map(s => ({ tid: s.tid, name: s.name, animated: !!s.animated, file: localFile(`${origin()}/uploads/${s.file}`) }));
+  // a forum's posts follow the channels (they need their forum to be there first)
+  const allChannels = [...snap.channels, ...db.all('SELECT * FROM channels WHERE community_id = ? AND parent_id IS NOT NULL ORDER BY id', c.id)];
+  const postOf = ch => { let p = {}; try { p = JSON.parse(ch.post || '{}') || {}; } catch { /* none */ } const u = p.by ? auth.userById(p.by) : null; return { ...p, by: u ? auth.userView(u) : null }; };
   const community = {
     name: c.name, slug: c.slug, description: c.description, icon: localFile(c.icon_url), banner: localFile(c.banner_url),
     settings: { join_policy: c.join_policy, allow_uploads: !!c.allow_uploads, upload_max_mb: c.upload_max_mb, rules: require('./settings').exportable(c) },
     categories: C.categoriesOf(c),
-    channels: snap.channels.map(ch => ({
-      cid: ch.cid, name: ch.name, topic: ch.topic, category: ch.category, position: ch.position, locked: !!ch.locked, type: ch.type, config: C.cfgOf(ch),
+    channels: allChannels.map(ch => ({
+      cid: ch.cid, name: ch.name, ...(ch.parent_id != null ? { parent: snap.forumOf(ch)?.cid, created_at: ch.created_at, post: postOf(ch) } : {}), topic: ch.topic, category: ch.category, position: ch.position, locked: !!ch.locked, type: ch.type, config: C.cfgOf(ch),
       perms: [...(snap.ow.get(ch.id) || new Map())].map(([rid, o]) => ({ role: roleByRid(rid), allow: o.allow, deny: o.deny })).filter(x => x.role), // (older readers)
       overwrites: owList(snap.cow.get(ch.id)), perms_synced: !!ch.perms_synced,
     })),
@@ -74,7 +77,7 @@ function exportCommunity(sid, me) {
   const bots = require('./import-bots').exportBots(c, me, localFile);
   files['bots.jsonl'] = strToU8(bots.map(b => JSON.stringify(b)).join('\n') + (bots.length ? '\n' : ''));
 
-  for (const ch of snap.channels) {
+  for (const ch of allChannels) {
     const lines = [];
     let last = 0;
     for (;;) {
@@ -97,7 +100,7 @@ function exportCommunity(sid, me) {
           author: r.u_principal ? { id: r.u_principal, kind: r.u_kind, username: r.u_username, display_name: r.u_dn, pfp: r.u_pfp || null, ...require('./compat').nookaraIdFields(r.u_vid) } : null,
           ...(!r.u_principal && r.author_name ? { author_name: r.author_name, author_avatar: r.author_avatar || null } : {}),
           body: r.body, attachments: atts.map(a => ({ ...a, url: localFile(a.url) })),
-          ...(r.embeds ? { embeds: JSON.parse(r.embeds) } : {}),
+          ...(r.embeds ? { embeds: JSON.parse(r.embeds) } : {}), ...(r.app ? { app: JSON.parse(r.app) } : {}),
           reply_to: r.reply_to ? String(r.reply_to) : null, created_at: r.created_at, edited_at: r.edited_at || null, system: !!r.system,
           ...(r.sys_kind ? { sys_kind: r.sys_kind } : {}), pinned: !!r.pinned_at, reactions: rx.get(r.id) || [],
           ...(r.sig_kid ? { signature: require('./moved-signatures').view(r) } : {}), // (with signed: what it was signed as, when it moved here signed)
@@ -211,38 +214,50 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     // Server settings (joining, message rules, AutoMod, audit log, uploads), with role ids moved to the new roles
     if (st.rules && !into) db.run('UPDATE communities SET settings = ? WHERE id = ?', JSON.stringify(require('./settings').imported(st.rules, rid => roleMap.get(rid)?.rid)), c.id);
     // channels + overwrites (member ones once the members are in)
-    const chMap = new Map(), overwritesLater = [];
+    const chMap = new Map(), overwritesLater = [], postAuthors = [];
     if (v2 && cj.category_overwrites && typeof cj.category_overwrites === 'object') for (const [name, l] of Object.entries(cj.category_overwrites)) for (const o of Array.isArray(l) ? l.slice(0, 200) : []) overwritesLater.push({ category: clean(name, 40), o });
     const cats = [...new Set([...(Array.isArray(cj.categories) ? cj.categories : []), ...cj.channels.map(x => x?.category)].map(x => clean(x, 40)).filter(Boolean))].slice(0, 30);
     if (!cats.length) cats.push('Text channels');
     C.setCategories(c, cats);
     let i = 0;
     const pending = []; // [row, type, exported config]: link / welcome / starboard / shop settings, once every id is mapped
-    for (const x of cj.channels.slice(0, C.LIMITS.channels)) {
-      if (!x || typeof x.cid !== 'string') continue;
+    for (const x0 of cj.channels.filter(x => x && !x.parent).slice(0, C.LIMITS.channels)) {
+      const x = C.modernType(x0);
+      if (typeof x.cid !== 'string') continue;
       const type = C.CHANNEL_TYPES.includes(x.type) ? x.type : 'text';
       const row = C.insertChannel(c.id, { name: C.channelName(x.name) || 'channel', topic: x.topic, category: clean(x.category, 40) || cats[0], locked: !!x.locked, type, config: type === 'voice' ? { allow_call_in: !!x.config?.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(x.config?.user_limit) || 0), 0), 99) } : {} }, Number.isFinite(x.position) ? x.position : i);
       i++;
       chMap.set(x.cid, row);
-      pending.push([row, type, x.config]);
+      pending.push([row, type, x.config, x0.type]);
       const list = v2 && Array.isArray(x.overwrites) ? x.overwrites : (Array.isArray(x.perms) ? x.perms : []).map(o => ({ type: 'role', id: o?.role, allow: upgradeOverwrite(Number(o?.allow) || 0, type === 'voice'), deny: upgradeOverwrite(Number(o?.deny) || 0, type === 'voice') }));
       for (const o of list) overwritesLater.push({ channel_id: row.id, o });
       db.run('UPDATE channels SET perms_synced = ? WHERE id = ?', v2 ? (x.perms_synced ? 1 : 0) : (list.length ? 0 : 1), row.id);
     }
     let cloudlinks = 0;
-    for (const [row, type, cfg] of pending) {
-      if (!cfg || typeof cfg !== 'object' || type === 'voice' || type === 'text') continue;
+    for (const [row, type, cfg, oldType] of pending) {
+      if (!cfg || typeof cfg !== 'object' || type === 'voice') continue;
       let conf = {};
-      if (type === 'logs') { // a CloudLink bridge keeps its server / room / username (re-validated; at most 3 per community)
+      if (type === 'text') { // a CloudLink bridge keeps its server / room / username (re-validated; at most 3 per community)
         conf = cfg.mode === 'cloudlink' && cloudlinks < 3 ? require('./bridge/cloudlink').importConfig(cfg) : {};
         if (conf.mode) cloudlinks++; else continue;
       }
-      if (type === 'game') conf = require('./game/game').importConfig(cfg); // settings only: the Minecraft link stays on the old instance
+      if (type === 'forum') conf = { tags: require('./forums').cleanTags(cfg.tags) };
+      if (type === 'dynamic') conf = require('./plugins/convert').importConfig(oldType === 'game' ? require('./plugins/convert').fromGame(cfg) : cfg); // what its plugin kept: the link itself stays on the old homeserver
       if (type === 'link' && /^https?:\/\/\S+$/i.test(String(cfg.url || ''))) conf = { url: String(cfg.url).slice(0, 500) };
       else if (type === 'welcome') conf = { allow_chat: !!cfg.allow_chat, join: C.cleanTemplates(cfg.join), leave: C.cleanTemplates(cfg.leave) };
       else if (type === 'starboard') conf = { watch: (Array.isArray(cfg.watch) ? cfg.watch : []).map(cid => chMap.get(String(cid))?.cid).filter(Boolean), min: Math.min(Math.max(Math.trunc(Number(cfg.min) || 3), 1), 100) };
       else if (type === 'roles') conf = { items: (Array.isArray(cfg.items) ? cfg.items : []).filter(it => roleMap.get(it?.rid)).slice(0, 25).map(it => ({ rid: roleMap.get(it.rid).rid, price: Math.min(Math.max(Math.trunc(Number(it.price) || 0), 0), 1000000), desc: clean(it.desc, 200) })) };
       db.run('UPDATE channels SET config = ? WHERE id = ?', JSON.stringify(conf), row.id);
+    }
+    // a forum's posts: channels too, of the forum they came with
+    for (const x of cj.channels.filter(x => x && typeof x.cid === 'string' && x.parent).slice(0, 20000)) {
+      const forum = chMap.get(String(x.parent));
+      if (!forum || forum.type !== 'forum') continue;
+      const tags = require('./forums').tagsOf(db.get('SELECT * FROM channels WHERE id = ?', forum.id)).map(t => t.id);
+      const id = Number(db.run("INSERT INTO channels (cid, community_id, name, topic, category, position, locked, icon, type, config, created_at, parent_id, post) VALUES (?, ?, ?, '', '', 0, ?, 'message-circle', 'text', '{}', ?, ?, ?)",
+        randId('c'), c.id, clean(x.name, 100) || 'post', x.locked ? 1 : 0, Number(x.created_at) || now(), forum.id, JSON.stringify({ tags: (Array.isArray(x.post?.tags) ? x.post.tags : []).filter(t => tags.includes(t)), ...(x.post?.pinned ? { pinned: true } : {}) })).lastInsertRowid);
+      chMap.set(x.cid, db.get('SELECT * FROM channels WHERE id = ?', id));
+      if (x.post?.by) postAuthors.push([id, x.post.by]);
     }
     if (!chMap.size) { const row = C.insertChannel(c.id, { name: 'general', category: cats[0], type: 'text' }, 0); chMap.set('_', row); }
     // emojis: fresh IDs also need to be remapped in custom reaction tokens.
@@ -325,6 +340,7 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     const idMap = new Map(); // old message id -> new id
     const replies = [];
     const MS = require('./moved-signatures');
+    for (const [id, by] of postAuthors) { const u = resolve(by); if (u) db.run("UPDATE channels SET post = json_set(post, '$.by', ?) WHERE id = ?", u.id, id); }
     for (const [oldCid, ch] of chMap) {
       const file = entries[`messages/${oldCid}.jsonl`];
       if (!file) continue;
@@ -348,11 +364,11 @@ function importCommunity(me, buffer, parsed, opts = {}) {
         const sig = m.signature && typeof m.signature.kid === 'string' && typeof m.signature.sig === 'string' ? m.signature : null;
         const created = Number(m.created_at) || now();
         const res = db.run(
-          `INSERT INTO messages (channel_id, user_id, body, attachments, system, sys_kind, author_name, author_avatar, embeds, bridge, pinned_at, created_at, edited_at, sig_kid, sig_sig, sig_ts, sig_nonce, verified, sticker_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (channel_id, user_id, body, attachments, system, sys_kind, author_name, author_avatar, embeds, bridge, pinned_at, created_at, edited_at, sig_kid, sig_sig, sig_ts, sig_nonce, verified, sticker_id, app)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ch.id, u?.id ?? null, String(IB.remapMentions(m.body, botMap) ?? '').slice(0, 4000), atts.length ? JSON.stringify(atts) : null, m.system ? 1 : 0, m.sys_kind ? String(m.sys_kind).slice(0, 12) : null,
-          nameOnly ? clean(nameOnly, 80) : null, nameOnly ? (m.author_avatar || m.author?.pfp || null) : null, Array.isArray(m.embeds) ? JSON.stringify(m.embeds) : null, m.bridge ? String(m.bridge).slice(0, 10) : null,
-          m.pinned ? created : null, created, Number(m.edited_at) || null, sig?.kid ?? null, sig?.sig ?? null, sig ? Number(sig.ts) || 0 : null, sig ? String(sig.nonce ?? '') : null, sig ? 0 : null, stickerMap.get(m.sticker) ?? null);
+          nameOnly ? clean(nameOnly, 80) : null, nameOnly ? (m.author_avatar || m.author?.pfp || null) : null, Array.isArray(m.embeds) ? JSON.stringify(m.embeds) : null, m.bridge ? String(m.bridge).slice(0, 20) : null,
+          m.pinned ? created : null, created, Number(m.edited_at) || null, sig?.kid ?? null, sig?.sig ?? null, sig ? Number(sig.ts) || 0 : null, sig ? String(sig.nonce ?? '') : null, sig ? 0 : null, stickerMap.get(m.sticker) ?? null, m.app ? require('./plugins/convert').importApp(m.app) : null);
         const nid = Number(res.lastInsertRowid);
         idMap.set(String(m.id), nid);
         if (sig) { const { cands, why } = MS.candidates(m, { source: manifest.source, origins: [...(Array.isArray(manifest.previous_urls) ? manifest.previous_urls : []), ...(Array.isArray(opts.origins) ? opts.origins : [])], community: manifest.community, channel: oldCid }); if (cands.length) db.run('UPDATE messages SET sig_orig = ? WHERE id = ?', JSON.stringify(cands[0]), nid); sigJobs.push({ id: nid, sig, cands, why, m }); }

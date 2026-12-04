@@ -26,8 +26,9 @@ function effective(prefs, sid, cid) {
 function plainBody(body, snap) {
   return String(body || '')
     .replace(/<@!?((?:[vlb]:)?\d{1,20}(?:@[a-z0-9.-]{1,253})?|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}@[a-z0-9.-]{1,253})>/g, (_, p) => `@${db.get('SELECT username FROM users WHERE principal = ?', p)?.username || 'unknown-user'}`)
-    .replace(/<#(c[0-9a-f]{10})>/g, (_, cid) => `#${snap?.channels.find(x => x.cid === cid)?.name || 'unknown'}`)
+    .replace(/<#(c[0-9a-f]{10})>/g, (_, cid) => `#${snap?.byCid(cid)?.name || 'unknown'}`)
     .replace(/<a?:(\w{1,32}):e[0-9a-f]{10}>/g, ':$1:')
+    .replace(/<emoji:[a-z0-9.-]+\/(?:(\w{1,32})-e[0-9a-f]{10}|[\w-]{1,64})>/gi, (_, n) => `:${n || 'emoji'}:`) // (originChats' way to write one)
     .replace(/<@&(r[0-9a-f]{10})>/g, (_, rid) => `@${snap?.roles.find(r => r.rid === rid)?.name || 'role'}`);
 }
 

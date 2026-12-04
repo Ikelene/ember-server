@@ -103,8 +103,8 @@ const WIRE_HOST = 'velora';
 const APP_UA = { desktop: /\b(?:Ember|Bonfire)Desktop\//, android: /\b(?:Ember|Bonfire)Android\// };
 // Discord-dialect bot API: the avatar / icon placeholder hash and the extra fields bots read
 const BOT_API = { avatar: 'bonfire', channelType: 'bonfire_type', extra: 'bonfire' };
-// the Minecraft plugin's console command (`bonfire link CODE`, `bonfire server <url>`) and the source name its lines carry
-const GAME_CMD = 'bonfire';
+// the Minecraft plugin's console command (`ember link CODE`, `ember server <url>`)
+const GAME_CMD = 'ember';
 
 module.exports = {
   env, legacyName, LEGACY_NOOKARA_ORIGINS, LEGACY_NOOKARA_HOSTS, DB_FILE, LEGACY_DB_FILE, WELL_KNOWN, LEGACY_WELL_KNOWN, SOFTWARE, LEGACY_SOFTWARE, LEGACY_MODE, readMode, wireMode,

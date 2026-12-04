@@ -281,8 +281,8 @@ test('routes without a sid: the only server when there is one, 400 sid_required 
   assert.equal((await alice.a.get('/api/v1/bridge/discord/guilds?sid=' + B.sid)).status, 403); // not hers
   assert.equal((await alice.a.get('/api/v1/bridge/discord/guilds?sid=s0000000000')).body.error, 'server_not_found');
   assert.equal((await alice.a.get('/api/v1/bridge/matrix/guilds')).body.error, 'sid_required');
-  assert.equal((await alice.a.post('/api/v1/game/claims', {})).body.error, 'sid_required');
-  assert.notEqual((await alice.a.post('/api/v1/game/claims', { sid: A.sid })).body.error, 'sid_required');
+  assert.equal((await alice.a.post('/api/v1/plugins/claims', {})).body.error, 'sid_required');
+  assert.notEqual((await alice.a.post('/api/v1/plugins/claims', { sid: A.sid })).body.error, 'sid_required');
   assert.equal((await alice.a.post('/api/v1/instance/backups')).body.error, 'sid_required');
   assert.equal((await alice.a.get('/api/v1/instance/backups')).body.error, 'sid_required');
 });

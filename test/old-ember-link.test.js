@@ -1,7 +1,5 @@
 'use strict';
-// Ember Link (Minecraft): the reference simulator (scripts/game-gateway-sim.js) connects to the instance's /game-gateway
-// like the plugin does after `bonfire server <url>`, shows up in "Connected game servers", gets linked to a game channel,
-// chats both ways; the console needs Manage server and lands in the audit log; abusive sockets are closed.
+// Ember Link before 0.3 (protocol 1 on /game-gateway): its chat channels keep working, the pages of a newer one say to update.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -9,7 +7,7 @@ const crypto = require('crypto');
 const WebSocket = require('ws');
 const { startServer } = require('../src/index');
 const { tmpDir, api, wsClient } = require('./helpers');
-const { SimServer } = require('../scripts/game-gateway-sim');
+const { SimServer } = require('./fixtures/old-ember-link');
 
 process.env.EMBER_ACCOUNTS_MODE = 'local';
 delete process.env.EMBER_OWNER;
@@ -22,29 +20,28 @@ async function until(fn, ms = 4000) { const t = Date.now(); for (;;) { const v =
 test.before(async () => {
   inst = await startServer({ dataDir: dir, port: 0, host: '127.0.0.1', restart: () => {} });
   base = inst.url;
-  GW = require('../src/game/gateway');
-  G = require('../src/game/game');
+  GW = require('../src/plugins/gateway');
+  G = require('../src/plugins/plugins');
   GW._test.set({ listMinAge: 0, excessMs: 600 });
-  require('../src/game/skins')._test.setLookup(async () => new Response(null, { status: 204 })); // never ask the real session server from a test
+  require('../src/plugins/skins')._test.setLookup(async () => new Response(null, { status: 204 })); // never ask the real session server from a test
 });
 test.after(async () => { sims.forEach(s => s.close()); clients.forEach(c => c.close()); await inst.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const reg = async n => { const r = await api(base).post('/api/v1/auth/register', { username: n, password: 'correct horse battery' }); assert.equal(r.status, 200); const a = api(base, r.body.session), post = a.post; a.post = (p, b) => { if (/\/messages$/.test(p)) require('../src/messages')._sendLimit.reset(); return post(p, b); }; return { ...r.body, a }; };
 const sim = o => { const s = new SimServer({ url: base, heartbeatMs: 500, ...o }); sims.push(s); return s; };
-let alice, bob, sid, wa, chat, consoleCh, s1;
+let alice, bob, sid, wa, chat, s1;
 const S = p => `/api/v1/servers/${sid}${p}`;
 const steve = { uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', name: 'Notch', display: '[Admin] Notch' };
 
-test('setup + discovery advertises minecraft', async () => {
+test('setup', async () => {
   alice = await reg('alice'); bob = await reg('bob');
   await alice.a.post('/api/v1/instance/claim', { code: inst.setup.current() });
   sid = (await alice.a.post('/api/v1/servers', { name: 'Craft', join_policy: 'open' })).body.server.sid;
   await bob.a.post(S('/join'));
   wa = await wsClient(base).login(alice.session); clients.push(wa);
-  assert.equal((await api(base).get('/.well-known/ember')).body.features.minecraft, true);
 });
 
-test('the simulator identifies (Ed25519) and shows up in Connected game servers', async () => {
+test('the simulator identifies (Ed25519) and shows up in the list of connected plugins', async () => {
   s1 = sim();
   const ready = await s1.connect();
   assert.equal(ready.iid, s1.iid);
@@ -52,47 +49,37 @@ test('the simulator identifies (Ed25519) and shows up in Connected game servers'
   assert.equal(ready.linked, null);
   assert.equal(ready.icon_needed, true);
   assert.deepEqual(ready.relay, { chat: false, events: false });
-  const list = await until(async () => { const r = await alice.a.get(`/api/v1/game/connected?sid=${sid}`); return r.body.instances?.[0]?.icon && r.body; });
-  const me = list.instances.find(x => x.iid === s1.iid);
+  const list = await until(async () => { const r = await alice.a.get(`/api/v1/plugins/connected?sid=${sid}`); return r.body.plugins?.[0]?.icon && r.body; });
+  const me = list.plugins.find(x => x.iid === s1.iid);
   assert.ok(me);
   assert.equal(me.pairing_tag, s1.tag);
-  assert.equal(me.platform, 'paper');
-  assert.equal(me.motd.map(x => x.text).join(''), 'Ember Link simulator');
+  assert.equal(me.app.id, 'minecraft');
+  assert.equal(me.name, 'Ember Link simulator');
   assert.match(me.icon, /\/uploads\/game-icons\/g[0-9a-f]{16}-[0-9a-f]{8}\.png$/); // the icon frame was stored
-  assert.equal((await alice.a.get(`/api/v1/game/unclaimed?sid=${sid}&tag=${s1.tag.toLowerCase()}`)).body.instances[0].iid, s1.iid); // tag search, Nookara's path
-  assert.equal((await bob.a.get(`/api/v1/game/connected?sid=${sid}`)).status, 403); // Manage server only
+  assert.equal((await bob.a.get(`/api/v1/plugins/connected?sid=${sid}`)).status, 403); // Manage server only
 });
 
 test('an admin picks it for a game channel; members only see the channel once it is set up', async () => {
   chat = (await alice.a.post(S('/channels'), { name: 'mc-chat', type: 'game' })).body.channel;
-  assert.equal(chat.type, 'game');
-  assert.equal(chat.config.setup, false);
+  assert.equal(chat.type, 'dynamic');
   assert.ok(!(await bob.a.get(S(''))).body.channels.some(c => c.cid === chat.cid)); // not set up = managers only
-  assert.equal((await bob.a.post(`/api/v1/game/connected/${s1.iid}/link`, { sid, cid: chat.cid })).status, 403);
+  assert.equal((await bob.a.post(`/api/v1/plugins/connected/${s1.iid}/link`, { sid, cid: chat.cid })).status, 403);
   const linkedFrame = s1.wait('linked');
-  const r = await alice.a.post(`/api/v1/game/connected/${s1.iid}/link`, { sid, cid: chat.cid });
+  const r = await alice.a.post(`/api/v1/plugins/connected/${s1.iid}/link`, { sid, cid: chat.cid });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.instance.iid, s1.iid);
+  assert.equal(r.body.plugin.iid, s1.iid);
   assert.equal((await linkedFrame).server_name, 'Craft');
-  await wa.waitFor(f => f.type === 'game_linked' && f.instance?.iid === s1.iid);
-  assert.ok(!(await alice.a.get(`/api/v1/game/connected?sid=${sid}`)).body.instances.some(x => x.iid === s1.iid)); // no longer unclaimed
-  assert.equal((await alice.a.post(`/api/v1/game/connected/${s1.iid}/link`, { sid })).body.error, 'already_linked');
-  // the channel got the instance; picking the purpose finishes the setup and tells the game what to relay
-  const ch1 = (await alice.a.get(S(''))).body.channels.find(c => c.cid === chat.cid);
-  assert.equal(ch1.config.instance, s1.iid);
+  await wa.waitFor(f => f.type === 'plugin_linked' && f.plugin === s1.iid);
+  assert.ok(!(await alice.a.get(`/api/v1/plugins/connected?sid=${sid}`)).body.plugins.some(x => x.iid === s1.iid)); // no longer unclaimed
+  assert.equal((await alice.a.post(`/api/v1/plugins/connected/${s1.iid}/link`, { sid })).body.error, 'already_linked');
+  // it can't draw a page: the channel says so. One whose settings an older Ember made goes on as a chat
+  assert.match((await alice.a.get(`/api/v1/dynamic/channels/${chat.cid}`)).body.view.body[0].title, /Update Ember Link/);
   const cfgFrame = s1.wait('config');
-  const ed = await alice.a.patch(`/api/v1/channels/${chat.cid}`, { config: { ...ch1.config, purpose: 'chat' } });
-  assert.equal(ed.status, 200, JSON.stringify(ed.body));
-  assert.equal(ed.body.channel.config.setup, true);
-  assert.equal(ed.body.channel.config.instance_name, 'Ember Link simulator');
+  require('../src/db').run('UPDATE channels SET config = ? WHERE cid = ?', JSON.stringify(require('../src/plugins/convert').fromGame({ instance: s1.iid, purpose: 'chat' })), chat.cid);
+  await alice.a.patch(`/api/v1/channels/${chat.cid}`, { topic: 'x' });
   assert.deepEqual((await cfgFrame).relay, { chat: true, events: true });
   const seen = (await bob.a.get(S(''))).body.channels.find(c => c.cid === chat.cid);
   assert.equal(seen.can_post, true);
-  const linked = (await alice.a.get(`/api/v1/game/servers/${sid}/instances`)).body.instances;
-  assert.equal(linked[0].iid, s1.iid);
-  assert.equal(linked[0].online, true);
-  assert.equal(linked[0].linked_by, 'alice');
-  assert.deepEqual(linked[0].channels, [{ cid: chat.cid, name: 'mc-chat', purpose: 'chat' }]);
 });
 
 test('chat both ways', async () => {
@@ -113,18 +100,11 @@ test('chat both ways', async () => {
   assert.equal(f.author.username, 'alice');
   assert.equal(f.channel, 'mc-chat');
   assert.deepEqual(f.segments, [{ text: 'hi', b: true }, { text: ' miners' }]);
-  // status: the live card
-  s1.players.set(steve.uuid, steve); s1.sendStatus();
-  const st = await until(async () => { const r = (await alice.a.get(`/api/v1/game/channels/${chat.cid}/status`)).body; return r.status?.players?.online === 1 && r; });
-  assert.equal(st.online, true);
-  assert.equal(st.connected, true);
-  assert.equal(st.instance.iid, s1.iid);
-  assert.equal(st.status.players.list[0].name, 'Notch');
 });
 
 test('the skin the game sends becomes this instance\'s own head image (face + hat), anything else falls back to mc-heads', { skip: (() => { try { require('sharp'); return false; } catch { return true; } })() && 'sharp is not installed' }, async () => {
   const sharp = require('sharp');
-  const SK = require('../src/game/skins');
+  const SK = require('../src/plugins/skins');
   const hash = 'ab12cd34ef56ab12cd34ef56ab12cd34';
   // a 64x64 skin: face (8,8) red, the hat layer's first pixel (40,8) blue
   const face = await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).png().toBuffer();
@@ -168,50 +148,21 @@ test('the skin the game sends becomes this instance\'s own head image (face + ha
   SK._test.setDownload(u => fetch(u));
 });
 
-test('console: Manage server only, every command lands in the audit log', async () => {
-  consoleCh = (await alice.a.post(S('/channels'), { name: 'mc-console', type: 'game', config: { instance: s1.iid, purpose: 'console' } })).body.channel;
-  assert.equal(consoleCh.config.setup, true);
-  // bob: not even with Manage channels (console channels are Manage server only)
-  const role = (await alice.a.post(S('/roles'), { name: 'mods', permissions: 2 })).body.role;
-  await alice.a.put(S(`/members/${bob.user.id}/roles/${role.rid}`));
-  assert.ok(!(await bob.a.get(S(''))).body.channels.some(c => c.cid === consoleCh.cid));
-  assert.equal((await bob.a.post(`/api/v1/game/channels/${consoleCh.cid}/console`, { command: 'op bob' })).status, 404);
-  assert.equal((await bob.a.patch(`/api/v1/channels/${chat.cid}`, { config: { purpose: 'console' } })).status, 403); // can't make one either
-  // alice runs one
-  const lines = wa.waitFor(f => f.type === 'game_console' && f.channel === consoleCh.cid && f.lines.some(l => l.command === 'say hi' && l.status === 'ok'));
-  const r = await alice.a.post(`/api/v1/game/channels/${consoleCh.cid}/console`, { command: '/say hi' });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(r.body, { ok: true, output: ['(sim) ran: say hi'], truncated: false });
-  await lines;
-  // a command typed in the server console + a log line
-  s1.localCommand('whitelist add Notch');
-  s1.log_(['Done (1.2s)!']);
-  await until(async () => (await alice.a.get(`/api/v1/game/channels/${consoleCh.cid}/console`)).body.lines?.some(l => l.msg === 'Done (1.2s)!'));
-  const audit = await until(async () => { const a = (await alice.a.get(`/api/v1/game/servers/${sid}/audit`)).body; return a.entries?.some(e => e.status === 'local') && a; });
-  const cmd = audit.entries.find(e => e.command === 'say hi');
-  assert.equal(cmd.status, 'ok');
-  assert.equal(cmd.user.username, 'alice');
-  assert.equal(cmd.output_preview, '(sim) ran: say hi');
-  assert.ok(audit.entries.some(e => e.command === '[CONSOLE] whitelist add Notch' && e.status === 'local' && e.user === null));
-  assert.ok(audit.entries.some(e => e.kind === 'link' && e.instance === s1.iid));
-  assert.equal((await bob.a.get(`/api/v1/game/servers/${sid}/audit`)).status, 403);
-});
-
 test('claim codes still work, and unlinking tells the game', async () => {
   const s2 = sim({ listing: 'private' });
   await s2.connect();
-  assert.ok(!(await alice.a.get(`/api/v1/game/connected?sid=${sid}`)).body.instances.some(x => x.iid === s2.iid)); // private: only with its tag
-  assert.equal((await alice.a.get(`/api/v1/game/connected?sid=${sid}&tag=${s2.tag}`)).body.instances[0].iid, s2.iid);
-  const claim = (await alice.a.post('/api/v1/game/claims', { sid })).body;
-  assert.match(claim.command, /^bonfire link [0-9A-Z]{4}-[0-9A-Z]{4}$/);
+  assert.ok(!(await alice.a.get(`/api/v1/plugins/connected?sid=${sid}`)).body.plugins.some(x => x.iid === s2.iid)); // private: only with its tag
+  assert.equal((await alice.a.get(`/api/v1/plugins/connected?sid=${sid}&tag=${s2.tag}`)).body.plugins[0].iid, s2.iid);
+  const claim = (await alice.a.post('/api/v1/plugins/claims', { sid })).body;
+  assert.match(claim.command, /^ember link [0-9A-Z]{4}-[0-9A-Z]{4}$/);
   assert.equal((await s2.link('NOPE-NOPE')).error, 'invalid_code');
   const res = await s2.link(claim.code.toLowerCase());
   assert.deepEqual(res.ok, true);
-  assert.equal((await alice.a.get(`/api/v1/game/claims/${claim.code}`)).body.state, 'linked');
+  assert.equal((await alice.a.get(`/api/v1/plugins/claims/${claim.code}`)).body.state, 'linked');
   const gone = s2.wait('unlinked');
-  assert.equal((await alice.a.del(`/api/v1/game/servers/${sid}/instances/${s2.iid}`)).status, 200);
-  assert.equal((await gone).by, 'bonfire');
-  await wa.waitFor(f => f.type === 'game_unlinked' && f.instance === s2.iid);
+  assert.equal((await alice.a.del(`/api/v1/plugins/servers/${sid}/${s2.iid}`)).status, 200);
+  assert.equal((await gone).by, 'ember');
+  await wa.waitFor(f => f.type === 'plugin_unlinked' && f.plugin === s2.iid);
   s2.close();
 });
 
@@ -260,12 +211,11 @@ test('retention: unlinked identities not seen for 30 days are purged; linked one
   assert.ok(G.instanceRow(s1.iid)); // linked
 });
 
-test('toSegments + import config (unit)', () => {
+test('toSegments and the old settings (unit)', () => {
   const snap = { roles: [{ rid: 'r0123456789', name: 'mods', color: '#ff0000' }] };
   assert.deepEqual(G.toSegments({ body: 'a <@&r0123456789> `x` https://e.x' }, snap), [{ text: 'a ' }, { text: '@mods', color: '#ff0000' }, { text: ' ' }, { text: 'x', code: true }, { text: ' ' }, { text: 'https://e.x', link: 'https://e.x', u: true }]);
-  const ic = G.importConfig({ game: 'minecraft', instance: 'g0123456789abcdef', purpose: 'chat', events: { death: false }, address: 'mc.example.net' });
-  assert.equal(ic.instance, null);
-  assert.equal(ic.purpose, 'chat');
-  assert.equal(ic.events.death, false);
-  assert.equal(ic.address, 'mc.example.net');
+  const cv = require('../src/plugins/convert'), c = cv.fromGame({ game: 'minecraft', instance: 'g0123456789abcdef', purpose: 'chat', events: { death: false }, address: 'mc.example.net' });
+  assert.deepEqual([c.plugin, c.app.id, c.mode, c.access, c.state.purpose, c.state.events.death, c.state.events.join, c.state.address], ['g0123456789abcdef', 'minecraft', 'chat', 'everyone', 'chat', false, true, 'mc.example.net']);
+  assert.deepEqual(['info', 'console', undefined].map(purpose => { const x = cv.fromGame({ purpose }); return [x.mode, x.access]; }), [['ui', 'everyone'], ['ui', 'managers'], ['ui', 'managers']]);
+  assert.equal(cv.importConfig(c).plugin, null);
 });

@@ -74,7 +74,7 @@ function stats() {
   const n = (sql) => db.get(sql)?.n || 0;
   const v = {
     members: n('SELECT COUNT(*) n FROM members'),
-    channels: n('SELECT COUNT(*) n FROM channels'),
+    channels: n('SELECT COUNT(*) n FROM channels WHERE parent_id IS NULL'),
     messages: n('SELECT COUNT(*) n FROM messages'),
     upload_count: n('SELECT COUNT(*) n FROM uploads'),
     upload_bytes: n('SELECT COALESCE(SUM(size),0) n FROM uploads'),

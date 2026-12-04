@@ -14,9 +14,16 @@ const { err, clean, randId, now } = require('./util');
 
 const LIMITS = { joined: 100, channels: 60, members: 5000, roles: 100, emojis: 100, stickers: 30 };
 // `game` = an Ember Link (Minecraft) channel, src/game; a `logs` channel may also be a CloudLink bridge, src/bridge/cloudlink.js
-const CHANNEL_TYPES = ['text', 'logs', 'roles', 'welcome', 'link', 'voice', 'starboard', 'game'];
+const CHANNEL_TYPES = ['text', 'forum', 'roles', 'welcome', 'link', 'voice', 'starboard', 'dynamic'];
+// types that are gone: 'logs' is a text channel only managers (and webhooks) post in, 'game' is a dynamic one (PROTOCOL §6.1).
+// Older clients, bots and exports still say them. -> the body with the type of today, or the body as it was
+function modernType(b) {
+  if (b?.type === 'logs') return { ...b, type: 'text', locked: b.config?.mode === 'cloudlink' ? !!b.locked : true };
+  if (b?.type === 'game') return { ...b, type: 'dynamic' };
+  return b || {};
+}
 const SHOP_CATS = 10, SHOP_STYLES = ['cards', 'buttons']; // roles shop categories and how each one is drawn
-const STAR_SKIP = ['starboard', 'voice', 'link', 'roles']; // channels a starboard can't watch
+const STAR_SKIP = ['starboard', 'voice', 'link', 'roles', 'dynamic']; // channels a starboard can't watch
 const identity = require('./identity');
 const CHANNEL_ICONS = ['hash', 'megaphone', 'lock', 'message-circle', 'gamepad-2', 'music', 'image', 'code', 'bug', 'lightbulb', 'help-circle', 'star', 'heart', 'book-open', 'coffee', 'sparkles', 'trophy', 'video', 'palette', 'terminal', 'globe', 'bell', 'shield', 'rocket', 'scroll-text', 'smile', 'flame', 'zap', 'gift', 'pin'];
 // no look-alikes (0/O/o, 1/I/l): codes get read out and typed. Older codes keep working.
@@ -36,7 +43,8 @@ class Snap {
     this.c = c;
     this.roles = db.all('SELECT * FROM roles WHERE community_id = ? ORDER BY is_default DESC, position, id', c.id);
     this.everyone = this.roles.find(r => r.is_default) || null;
-    this.channels = db.all('SELECT * FROM channels WHERE community_id = ? ORDER BY position, id', c.id);
+    this.channels = db.all('SELECT * FROM channels WHERE community_id = ? AND parent_id IS NULL ORDER BY position, id', c.id); // (a forum's posts are not in here: forums.js)
+    this._posts = new Map();
     // overwrites (PROTOCOL §6.5): per channel and per category, each { roles: Map(roleId -> ow), members: Map(userId -> ow) }
     this.cow = new Map(); this.kow = new Map();
     for (const o of db.all('SELECT * FROM perm_overwrites WHERE community_id = ?', c.id)) {
@@ -77,20 +85,35 @@ class Snap {
   // nobody owns a DM the way a server is owned: its members only have what its @everyone role gives (social/dms.js decides the rest)
   isOwner(uid) { return this.c.kind !== 'dm' && Number(this.c.owner_id) === Number(uid); }
   perms(uid) { return perms.basePerms({ isMember: this.isMember(uid), isOwner: this.isOwner(uid), roles: this.roles, roleIds: this.roleIds(uid) }); }
-  owFor(ch) { return ch.perms_synced && ch.category ? this.kow.get(ch.category) : this.cow.get(ch.id); }
+  owFor(ch) {
+    const up = this.forumOf(ch); // a forum post has no overwrites of its own: it goes by its forum's
+    if (up) return this.owFor(up);
+    return this.ownOw(ch);
+  }
+  ownOw(ch) { return ch.perms_synced && ch.category ? this.kow.get(ch.category) : this.cow.get(ch.id); }
   chPerms(ch, uid) { const o = this.owFor(ch); return perms.channelPerms(this.perms(uid), { overwrites: o?.roles, everyoneId: this.everyone?.id, roleIds: this.roleIds(uid), member: o?.members.get(Number(uid)) || null }); }
   // may this member do `bit` in this channel? (seeing it first; the owner and Administrator always may)
   chCan(ch, uid, bit) { return this.canView(ch, uid) && (this.chPerms(ch, uid) & bit) === bit; }
   canView(ch, uid) {
     if (!ch || !this.isMember(uid)) return false;
+    if (ch.parent_id != null) return this.canView(this.forumOf(ch), uid);
     const g = perms.gameView(ch, this.perms(uid)); // Ember Link console / not-set-up channels
     return g !== null ? g : perms.canView(this.perms(uid), this.chPerms(ch, uid), true);
   }
-  canPost(ch, uid) { return perms.canPost(ch, this.perms(uid), this.chPerms(ch, uid), this.isMember(uid)); }
+  canPost(ch, uid) { return (ch.parent_id == null || this.canView(ch, uid)) && perms.canPost(ch, this.perms(uid), this.chPerms(ch, uid), this.isMember(uid)); }
   top(uid) { return perms.topPosition(this.roles, this.roleIds(uid), this.isOwner(uid)); }
   can(uid, bit) { return (this.perms(uid) & bit) === bit; }
   visible(uid) { return this.channels.filter(ch => this.canView(ch, uid)); }
-  channel(id) { return this.channels.find(ch => ch.id === id); }
+  // any channel of this server, forum posts too (those are looked up one by one)
+  channel(id) { return this.channels.find(ch => ch.id === id) || this._post('id', id); }
+  byCid(cid) { return this.channels.find(ch => ch.cid === cid) || this._post('cid', cid); }
+  _post(k, v) {
+    if (v == null) return undefined;
+    const key = `${k}:${v}`;
+    if (!this._posts.has(key)) this._posts.set(key, db.get(`SELECT * FROM channels WHERE ${k} = ? AND community_id = ? AND parent_id IS NOT NULL`, v, this.c.id));
+    return this._posts.get(key);
+  }
+  forumOf(ch) { return ch?.parent_id != null ? this.channels.find(x => x.id === ch.parent_id) : undefined; }
 }
 const snapOf = c => new Snap(c);
 const snapById = id => { const c = db.get('SELECT * FROM communities WHERE id = ?', id); return c ? new Snap(c) : null; };
@@ -176,6 +199,7 @@ function serverView(c, snap, me) {
     allow_uploads: !!c.allow_uploads, upload_max_mb: Math.min(validUploadMax(c.upload_max_mb) ?? uploadCeiling(c), uploadCeiling(c)), listed: !!c.listed, instance: instanceOrigin(),
   };
 }
+const FORUMS = () => require('./forums');
 const starMin = cfg => Math.min(Math.max(Math.trunc(Number(cfg.min) || 3), 1), 100);
 function publicConfig(ch, snap) {
   const cfg = cfgOf(ch);
@@ -184,9 +208,9 @@ function publicConfig(ch, snap) {
   if (ch.type === 'roles') return { items: (cfg.items || []).filter(i => snap.roles.some(r => r.rid === i.rid)), categories: cfg.categories || [] };
   if (ch.type === 'welcome') return { allow_chat: !!cfg.allow_chat, join: cfg.join || [], leave: cfg.leave || [] };
   if (ch.type === 'starboard') return { watch: (cfg.watch || []).filter(cid => snap.channels.some(x => x.cid === cid)), min: starMin(cfg) };
-  if (ch.type === 'logs') return require('./bridge/cloudlink').publicChannelConfig(ch); // {} = webhooks, or the CloudLink bridge settings
-  if (ch.type === 'game') return require('./game/game').publicChannelConfig(ch); // Ember Link
-  return {}; // text
+  if (ch.type === 'forum') return { tags: FORUMS().tagsOf(ch) };
+  if (ch.type === 'dynamic') return require('./plugins/plugins').publicChannelConfig(ch); // a plugin draws it (PROTOCOL §18)
+  return require('./bridge/cloudlink').publicChannelConfig(ch); // text: {}, or the CloudLink bridge settings
 }
 // the role overwrites that apply (older clients read these), and all of them in the full shape (PROTOCOL §6.5)
 function overwritesOf(snap, ch) {
@@ -201,6 +225,7 @@ function channelView(snap, ch) {
     type: ch.type || 'text', config: publicConfig(ch, snap), bridged: bridges[0], bridges,
     private: isPrivate(snap, ch) || undefined, overwrites: overwritesOf(snap, ch),
     permission_overwrites: require('./overwrites').listOf(snap, snap.owFor(ch)), perms_synced: !!ch.perms_synced,
+    ...(ch.type === 'forum' ? { tags: FORUMS().tagsOf(ch) } : {}), ...(ch.parent_id != null ? FORUMS().postFields(snap, ch) : {}),
   };
 }
 // a channel as one member sees it: the member overwrites (whose principals they name) only for people who may edit the channel's
@@ -208,7 +233,7 @@ function channelView(snap, ch) {
 const managesPerms = (snap, ch, uid) => snap.isOwner(uid) || snap.perms(uid) === ALL_PERMS || (snap.canView(ch, uid) && !!(snap.chPerms(ch, uid) & (P.MANAGE_ROLES | P.MANAGE_CHANNELS)));
 const forViewer = (v, snap, ch, uid) => (managesPerms(snap, ch, uid) ? v : { ...v, permission_overwrites: (v.permission_overwrites || []).filter(o => o.type !== 'member') });
 const viewFor = (snap, ch, uid) => forViewer(channelView(snap, ch), snap, ch, uid);
-const viewForWire = (v, snap, uid) => { const ch = snap.channels.find(x => x.cid === v.cid); return ch ? forViewer(v, snap, ch, uid) : v; }; // (a channel view already made, e.g. in chat_channels_update)
+const viewForWire = (v, snap, uid) => { const ch = snap.byCid(v.cid); return ch ? { ...forViewer(v, snap, ch, uid), can_post: snap.canPost(ch, uid), ...(ch.type === 'forum' ? { can_create: FORUMS().canCreate(snap, ch, uid) } : {}) } : v; }; // (a channel view already made, e.g. in chat_channels_update)
 function memberView(snap, u) {
   const isOwner = snap.isOwner(u.id);
   const ids = snap.roleIds(u.id);
@@ -261,7 +286,7 @@ const joinedCount = uid => db.get('SELECT COUNT(*) AS n FROM members WHERE user_
 function myServers(me) {
   const mine = db.all("SELECT c.* FROM communities c JOIN members m ON m.community_id = c.id WHERE c.kind = 'server' AND m.user_id = ? ORDER BY c.id", me.id);
   const snaps = mine.map(snapOf).filter(s => s.isMember(me.id)); // (not the servers that stopped letting a remote account's homeserver in)
-  const vis = new Map(snaps.map(s => [s.c.id, s.visible(me.id)]));
+  const vis = new Map(snaps.map(s => [s.c.id, [...s.visible(me.id), ...FORUMS().listed(s, me)]]));
   const ids = [...vis.values()].flat().map(ch => ch.id);
   const read = readState(me.id, ids);
   const pings = mentionCounts(me, ids);
@@ -288,7 +313,7 @@ function myServers(me) {
 }
 function serverDetail(sid, me) {
   const { c, snap } = memberCommunity(sid, me);
-  const list = snap.visible(me.id);
+  const top = snap.visible(me.id), posts = FORUMS().listed(snap, me), list = [...top, ...posts];
   const read = readState(me.id, list.map(ch => ch.id));
   const pings = mentionCounts(me, list.map(ch => ch.id));
   const counts = unreadCounts(me, list.map(ch => ch.id));
@@ -298,7 +323,7 @@ function serverDetail(sid, me) {
     roles: snap.roles.map(roleView),
     voice: require('./voice').stateOf(list), // (who is in the voice channels you can see, never the hidden ones)
     channels: list.map(ch => ({
-      ...viewFor(snap, ch, me.id), unread: Number(ch.last_message_id) > (read.get(ch.id) ?? Number(ch.last_message_id)),
+      ...viewFor(snap, ch, me.id), ...FORUMS().mine(snap, ch, me, posts), unread: Number(ch.last_message_id) > (read.get(ch.id) ?? Number(ch.last_message_id)),
       last_read_id: String(read.get(ch.id) ?? ch.last_message_id ?? 0), mentions: pings.get(ch.id) || 0, unread_count: counts.get(ch.id) || 0, can_post: snap.canPost(ch, me.id),
     })),
   };
@@ -398,6 +423,7 @@ function insertRole(communityId, r) {
   return db.get('SELECT * FROM roles WHERE id = ?', res.lastInsertRowid);
 }
 function insertChannel(communityId, b, position) {
+  b = modernType(b);
   const type = CHANNEL_TYPES.includes(b.type) ? b.type : 'text';
   const res = db.run('INSERT INTO channels (cid, community_id, name, topic, category, position, locked, icon, type, config, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     randId('c'), communityId, b.name, clean(b.topic, 300), b.category || '', position, type === 'voice' ? 0 : (b.locked ? 1 : 0), b.icon || null, type, JSON.stringify(b.config || {}), now());
@@ -708,8 +734,9 @@ const templateList = v => (Array.isArray(v) ? v : []).map(t => clean(t, 200)).fi
 // current = the channel row being edited (null when creating)
 function cleanConfig(type, raw, snap, me, current = null) {
   raw = raw && typeof raw === 'object' ? raw : {};
-  if (type === 'logs') return require('./bridge/cloudlink').cleanChannelConfig(raw, snap, me, current); // webhooks (default) or a CloudLink bridge
-  if (type === 'game') return require('./game/game').cleanChannelConfig(raw, snap, me, current); // Ember Link
+  if (type === 'text') return require('./bridge/cloudlink').cleanChannelConfig(raw, snap, me, current); // {}, or a CloudLink bridge
+  if (type === 'forum') return { tags: FORUMS().cleanTags(raw.tags) };
+  if (type === 'dynamic') return require('./plugins/plugins').cleanChannelConfig(raw, snap, me, current); // which plugin draws it
   if (type === 'voice') return { allow_call_in: !!raw.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(raw.user_limit) || 0), 0), 99) };
   if (type === 'link') {
     const url = String(raw.url || '').trim().slice(0, 500);
@@ -743,7 +770,7 @@ function cleanConfig(type, raw, snap, me, current = null) {
     if (items.length && !snap.can(me.id, P.MANAGE_ROLES)) throw err('not_allowed', 403);
     return categories.length ? { items, categories } : { items };
   }
-  return {}; // text
+  return {};
 }
 // onChannelsChanged(fn): fn(community) after any channel create / edit / delete / layout change (bridges, Ember Link)
 const channelHooks = [];
@@ -758,6 +785,7 @@ function ensureCategory(c, cat) {
   if (cat && !cats.includes(cat)) setCategories(c, [...cats, cat]);
 }
 function createChannel(sid, me, body = {}) {
+  body = modernType(body);
   const { c, snap } = memberCommunity(sid, me);
   if (!snap.can(me.id, P.MANAGE_CHANNELS)) throw err('not_allowed', 403);
   if (snap.channels.length >= LIMITS.channels) throw err('too_many_channels');
@@ -776,7 +804,9 @@ function createChannel(sid, me, body = {}) {
 }
 function updateChannel(cid, me, body = {}) {
   const { ch, c, snap } = findChannel(cid, me);
+  if (ch.parent_id != null) return FORUMS().updatePost({ ch, c, snap }, me, body);
   if (!snap.chCan(ch, me.id, P.MANAGE_CHANNELS)) throw err('not_allowed', 403); // (manage_channel in this channel, PROTOCOL §6.5)
+  body = modernType(body);
   const set = {};
   if (body.icon !== undefined) set.icon = channelIcon(body.icon);
   if (body.name !== undefined) { set.name = channelName(body.name); if (!set.name) throw err('name_required'); }
@@ -789,6 +819,7 @@ function updateChannel(cid, me, body = {}) {
   if (body.locked !== undefined) set.locked = body.locked ? 1 : 0;
   if (body.type !== undefined && CHANNEL_TYPES.includes(body.type)) set.type = body.type;
   const type = set.type || ch.type;
+  if (ch.type === 'forum' && type !== 'forum' && db.get('SELECT 1 FROM channels WHERE parent_id = ?', ch.id)) throw err('forum_has_posts', 409);
   if (body.type !== undefined || body.config !== undefined) set.config = JSON.stringify(cleanConfig(type, body.config ?? (type === ch.type ? cfgOf(ch) : {}), snap, me, ch));
   if (type === 'voice') set.locked = 0;
   if (body.position !== undefined && Number.isFinite(Number(body.position))) set.position = Math.trunc(Number(body.position));
@@ -803,6 +834,7 @@ function updateChannel(cid, me, body = {}) {
 }
 function deleteChannel(cid, me) {
   const { ch, c, snap } = findChannel(cid, me);
+  if (ch.parent_id != null) return FORUMS().deletePost({ ch, c, snap }, me);
   if (!snap.chCan(ch, me.id, P.MANAGE_CHANNELS)) throw err('not_allowed', 403);
   if (snap.channels.length <= 1) throw err('last_channel');
   db.run('DELETE FROM channels WHERE id = ?', ch.id);
@@ -861,7 +893,7 @@ function setLayout(sid, me, body = {}) {
   db.tx(() => {
     for (const [a, b] of renames) renameCategory(c, a, b);
     setCategories(c, cats);
-    const now = () => db.all('SELECT * FROM channels WHERE community_id = ?', c.id);
+    const now = () => db.all('SELECT * FROM channels WHERE community_id = ? AND parent_id IS NULL', c.id);
     if (Array.isArray(body.channels)) {
       let pos = 0;
       for (const x of body.channels.slice(0, LIMITS.channels)) {
@@ -1122,14 +1154,14 @@ function linkInfo(sid, cid, me) {
   const c = db.get('SELECT * FROM communities WHERE sid = ?', String(sid));
   if (!c) throw err('not_found', 404);
   const snap = snapOf(c);
-  const ch = snap.channels.find(x => x.cid === String(cid));
+  const ch = snap.byCid(String(cid));
   if (!ch) throw err('not_found', 404);
   const server = { sid: c.sid, name: c.name, icon: c.icon_url || null };
   const chView = { cid: ch.cid, name: ch.name };
   if (me && snap.isMember(me.id)) return { server, channel: snap.canView(ch, me.id) ? chView : null, joined: true };
   if (!c.listed) throw err('not_found', 404);
   const base = perms.basePerms({ isMember: true, isOwner: false, roles: snap.roles, roleIds: new Set() });
-  const g = perms.gameView(ch, base);
+  const g = perms.gameView(snap.forumOf(ch) || ch, base);
   const open = g !== null ? g : perms.canView(base, perms.channelPerms(base, { overwrites: snap.owFor(ch)?.roles, everyoneId: snap.everyone?.id, roleIds: new Set() }), true);
   return { server, channel: open ? chView : null, joined: false };
 }
@@ -1217,7 +1249,7 @@ function setNotify(me, target, body = {}) {
 
 module.exports = { linkInfo,
   canManageClones,
-  LIMITS, CHANNEL_TYPES, JOIN_POLICIES, Snap, snapOf, snapById, findCommunity, memberCommunity, findChannel, userByPrincipalOrThrow, memberCount, categoriesOf, cfgOf,
+  LIMITS, CHANNEL_TYPES, modernType, channelsChanged, forViewer, viewFor, JOIN_POLICIES, Snap, snapOf, snapById, findCommunity, memberCommunity, findChannel, userByPrincipalOrThrow, memberCount, categoriesOf, cfgOf,
   effectiveUploadMax, botUploadBytes, roleView, serverView, channelView, memberView, setNick, readState, mentionCounts, myServers, serverDetail,
   createCommunity, insertRole, insertChannel, updateServer, deleteCommunity, addMember, removeMember, memberChanged, leaveServer, memberList, channelViewers, moderateMember, banList, discover, discoveryCommunity, discoveryView, listedCommunities, communityCount, pickCommunity, resolveAddress, addressOf, assertMayCreate,
   findInvite, inviteInfo, listInvites, createInvite, deleteInvite, joinServer, listRequests, resolveRequest,

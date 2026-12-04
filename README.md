@@ -2,7 +2,7 @@
 
 > Formerly **Bonfire** / `bonfire-server`, with Nookara formerly called Velora. Ember is an open chat protocol: anyone can write an Ember client and use or run Ember servers. See [Upgrading from bonfire-server](#upgrading-from-bonfire-server) for what was renamed and what still accepts the old names.
 
-A small, self-hostable chat **homeserver**: many servers (communities) at addresses like `camp@your.domain`, text + voice channels, special channel types (logs, welcome, link, roles shop, starboard, Minecraft), roles and permissions, invites, join requests, uploads, webhooks, bots, Discord / Fluxer / CloudLink bridges, soundboard, link previews, mentions, message signing and full export / import. It hosts accounts (its own, or Nookara accounts), and its people can join servers, make friends and DM people on other homeservers. One Node process, one SQLite file, no external services (voice uses your own Cloudflare Realtime account).
+A small, self-hostable chat **homeserver**: many servers (communities) at addresses like `camp@your.domain`, text + voice channels, forums, special channel types (welcome, link, roles shop, starboard), channels drawn by plugins (Minecraft is one), roles and permissions, invites, join requests, uploads, webhooks, bots, Discord / Fluxer / CloudLink bridges, soundboard, link previews, mentions, message signing and full export / import. It hosts accounts (its own, or Nookara accounts), and its people can join servers, make friends and DM people on other homeservers. One Node process, one SQLite file, no external services (voice uses your own Cloudflare Realtime account).
 
 It implements the **Ember protocol** - see [PROTOCOL.md](./PROTOCOL.md). That is protocol v2: homeservers, accounts and sign-in, federation between homeservers, friends and DMs, and channel permissions. v1 clients keep working: they see one server per instance as before. The Ember web, desktop and Android clients talk to it, as can any other client made by anyone else. Licensed AGPL-3.0-or-later.
 
@@ -122,7 +122,7 @@ Everything was renamed: Bonfire is Ember and Velora is Nookara. An existing inst
 | `EMBER_IMPORT_ON_BOOT` | path of a `bonfire-export-v1` zip: imported once, as the owner, on a boot where the instance has no community yet, then deleted |
 | `EMBER_DEV` | `1` = development only: CloudLink bridges may connect to `ws://localhost`, private addresses and any port |
 
-Put it behind a TLS-terminating reverse proxy (nginx, Caddy, Cloudflare Tunnel…), and set `EMBER_TRUST_PROXY=1` so per-address limits see your visitors' addresses (`X-Forwarded-For`) instead of the proxy's. WebSocket paths are `/gateway`, `/bot/gateway` and `/game-gateway` (Minecraft); both HTTP and WS must be proxied.
+Put it behind a TLS-terminating reverse proxy (nginx, Caddy, Cloudflare Tunnel…), and set `EMBER_TRUST_PROXY=1` so per-address limits see your visitors' addresses (`X-Forwarded-For`) instead of the proxy's. WebSocket paths are `/gateway`, `/bot/gateway`, `/plugin-gateway` and `/game-gateway` (older Minecraft plugins); both HTTP and WS must be proxied.
 
 ### Nookara mode
 
@@ -153,11 +153,13 @@ Bring your **own bot** for Discord and/or Fluxer: create a bot (Discord: enable 
 
 **Matrix** works the same way with an ordinary Matrix account as the bot (any homeserver, no application service): save its homeserver address and access token with `PATCH /api/v1/bridge/settings {"matrix":{"homeserver":"https://matrix.org","token":"..."}}` (or `EMBER_MATRIX_HOMESERVER` / `EMBER_MATRIX_TOKEN`), invite the bot to rooms, then link a room to a text channel. The bot posts Ember messages as `name: text`; encrypted rooms can't be bridged. See PROTOCOL 16.5.
 
-A `logs` channel can also bridge a **CloudLink** chat (`config: {"mode":"cloudlink","url":"wss://…","room":"","username":""}`; at most 3 per community; public `ws`/`wss` servers on ports 80 / 443 only). PROTOCOL §17.
+A `text` channel can also bridge a **CloudLink** chat (`config: {"mode":"cloudlink","url":"wss://…","room":"","username":""}`; at most 3 per community; public `ws`/`wss` servers on ports 80 / 443 only). PROTOCOL §17.
 
-### Minecraft (Ember Link)
+### Plugins (dynamic channels), and Minecraft
 
-Install the Ember Link plugin / mod on your Minecraft server and run **`ember server https://your.instance`** in its console. The server connects out to `/game-gateway` (no open ports) and appears under **Connected game servers**; create a "Game server" channel and pick it (or use a claim code: `ember link XXXX-XXXX`). Channels can show join info, a live console (Manage server only, every command audited) or synced chat. Unlinked servers that haven't connected for 30 days are forgotten. PROTOCOL §18. `node scripts/game-gateway-sim.js --url http://localhost:4100` pretends to be a Minecraft server for testing.
+A **dynamic** channel is drawn by a plugin: a program that connects out to `/plugin-gateway` (no open ports on its side) and describes a page (text, cards, inputs, buttons, logs…) or a chat with its own names, badges and events. It is data, not HTML, and changes are live for everyone. Make a channel of the type "Dynamic", and pick the plugin there or use a link code. Plugins nobody linked that haven't connected for 30 days are forgotten. PROTOCOL §18 is the whole protocol, and `node scripts/example-plugin.js --url http://localhost:4100` is a working one to start from.
+
+**Ember Link** for Minecraft is such a plugin: run **`ember server https://your.instance`** in the game server's console, and its channels show join info, a live console (Manage server only, every command audited) or synced chat. Versions before 0.3 connect to `/game-gateway`, and only their chat works.
 
 ### Local mode
 
@@ -204,7 +206,7 @@ Everything is in `DATA_DIR`; back it up by copying it while the process is stopp
 
 ## Extension points
 
-Later waves (bridges, push, payments, imports) plug into these places and need no changes to the core (the Nookara relays in `src/relay/` use `onPost` for daily credits and `setOfflineHandler` for push; the bridges in `src/bridge/` and Ember Link in `src/game/` use `onPost`, `onEdit`, `onDelete`, `postBridged` and `communities.onChannelsChanged`):
+Later waves (bridges, push, payments, imports) plug into these places and need no changes to the core (the Nookara relays in `src/relay/` use `onPost` for daily credits and `setOfflineHandler` for push; the bridges in `src/bridge/` and the plugins in `src/plugins/` use `onPost`, `onEdit`, `onDelete`, `postBridged` and `communities.onChannelsChanged`):
 
 ```js
 const messages = require('./src/messages');
@@ -234,13 +236,13 @@ Online members get the `chat_mention` gateway event themselves; `notifyOffline` 
 
 ## Features at a glance
 
-- **Channel types** `text`, `voice`, `logs`, `welcome` (join / leave notices), `link`, `roles` (self-assign shop; priced roles are paid with Nookara credits), `starboard` (⭐ threshold reposting), `game` (Minecraft). PROTOCOL §6.1.
+- **Channel types** `text`, `voice`, `forum` (posts with tags), `welcome` (join / leave notices), `link`, `roles` (self-assign shop; priced roles are paid with Nookara credits), `starboard` (⭐ threshold reposting), `dynamic` (drawn by a plugin). PROTOCOL §6.1, §6.8.
 - **Discord / Fluxer bridge** with your own bot: messages, replies, edits, deletes, pictures both ways, auto-linking channels by name. §16.
 - **Matrix bridge** with your own bot account on any homeserver: messages, replies, edits, deletes and files both ways in unencrypted rooms. §16.5.
 - **Typing indicators over the bridges**: someone typing on Discord, Fluxer or Matrix shows here with their name and picture; the bot types over there while someone types here. §16.6.
 - **Import a Matrix space** as the server during setup: rooms become channels, sub-spaces categories, with the picture and custom emoji. §16.7.
-- **CloudLink bridge** in logs channels (gmsg both ways, `!online`, SSRF-guarded). §17.
-- **Ember Link (Minecraft)**: `bonfire server <url>` connects a server; join-info card, live console with audit log, synced chat and join / death / advancement lines. §18.
+- **CloudLink bridge** in text channels (gmsg both ways, `!online`, SSRF-guarded). §17.
+- **Plugins**: pages and chats drawn by programs elsewhere, as data every client can draw; Ember Link (Minecraft) is one: join info, live console with audit log, synced chat and join / death / advancement lines. §18.
 - **Webhooks**: Discord-compatible `POST /api/v1/webhooks/:wid/:token` (embeds, files, `?wait=true`, 30/min per hook). §13.
 - **Bots**: instance-local `b:<n>` accounts with a Discord-dialect REST API at `/bot/v1` and gateway at `/bot/gateway`, with slash commands, message menu commands, buttons and modals, and voice channels (`op 4`, `op 40`). §14.
 - **Soundboard**: per-community sounds (mp3 / wav / ogg / flac / m4a, ≤ 5.2 s), played into a voice room with the `voice_sound` frame. §6.2.
@@ -252,8 +254,8 @@ Online members get the `chat_mention` gateway event themselves; `notifyOffline` 
 ```sh
 npm test            # node --test: permissions, JWT, signing, voice (stubbed Cloudflare), HTTP+WS end to end,
                     # features (types, shop, starboard, webhooks, soundboard, mentions, bots), unfurl SSRF, youtube (fake yt-dlp),
-                    # bridge (fake Discord REST + gateway), cloudlink (local CL4 server, SSRF), game (scripts/game-gateway-sim.js)
+                    # bridge (fake Discord REST + gateway), cloudlink (local CL4 server, SSRF), forums, dynamic (scripts/example-plugin.js), old-ember-link
 npm run dev         # restarts on exit code 75
 ```
 
-Source layout: `src/index.js` (boot), `config.js`, `db.js` (migrations via `PRAGMA user_version`), `auth.js`, `perms.js` (pure permission algorithm), `communities.js`, `messages.js`, `signing.js`, `uploads.js`, `gateway.js`, `voice.js`, `export.js`, `notify.js` (mentions + the offline hook), `identity.js`, `starboard.js`, `webhooks.js`, `soundboard.js`, `unfurl.js`, `bots.js`, `youtube.js`, `relay/*.js` (Nookara relays: `client.js` key + registration + signed requests, `push.js`, `daily.js`, `shop.js`, `broker.js`, `directory.js`, `import.js`), `bridge/*.js` (`platform.js` REST + gateway client, `bridge.js` Discord / Fluxer, `cloudlink.js`, `store.js` its tables), `game/*.js` (`game.js` data side, `gateway.js` the /game-gateway socket, `index.js` routes), `routes/*.js` (`extras.js` management routes, `hooks.js` webhook execute, `botapi.js` the bot REST). Bridge and game tables are created by their modules at boot (`CREATE TABLE IF NOT EXISTS`), not as `db.js` migrations.
+Source layout: `src/index.js` (boot), `config.js`, `db.js` (migrations via `PRAGMA user_version`), `auth.js`, `perms.js` (pure permission algorithm), `communities.js`, `messages.js`, `signing.js`, `uploads.js`, `gateway.js`, `voice.js`, `export.js`, `notify.js` (mentions + the offline hook), `identity.js`, `starboard.js`, `webhooks.js`, `soundboard.js`, `unfurl.js`, `bots.js`, `youtube.js`, `relay/*.js` (Nookara relays: `client.js` key + registration + signed requests, `push.js`, `daily.js`, `shop.js`, `broker.js`, `directory.js`, `import.js`), `bridge/*.js` (`platform.js` REST + gateway client, `bridge.js` Discord / Fluxer, `cloudlink.js`, `store.js` its tables), `forums.js`, `plugins/*.js` (`ui.js` checks views, `plugins.js` data side, `gateway.js` the sockets, `setup.js` the link page, `legacy.js` Ember Link before 0.3, `index.js` routes), `routes/*.js` (`extras.js` management routes, `hooks.js` webhook execute, `botapi.js` the bot REST). Bridge and plugin tables are created by their modules at boot (`CREATE TABLE IF NOT EXISTS`), not as `db.js` migrations.

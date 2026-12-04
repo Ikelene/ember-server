@@ -51,7 +51,7 @@ function stats() {
     icon_url: brand.icon_url, banner_url: brand.banner_url || absUrl(one?.banner_url), accent: brand.theme.colors.dark.accent,
     members: n("SELECT COUNT(DISTINCT m.user_id) n FROM members m JOIN communities c ON c.id = m.community_id WHERE c.kind = 'server'"),
     online, connections,
-    channels: n("SELECT COUNT(*) n FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.kind = 'server'"),
+    channels: n("SELECT COUNT(*) n FROM channels ch JOIN communities c ON c.id = ch.community_id WHERE c.kind = 'server' AND ch.parent_id IS NULL"),
     uptime_s, started_at, version: pkg.version,
     join_policy: one?.join_policy || null, ready: n("SELECT COUNT(*) n FROM communities WHERE kind = 'server'") > 0,
     servers,

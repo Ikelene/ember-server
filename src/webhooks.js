@@ -19,7 +19,7 @@ const hookView = h => {
   const by = h.created_by ? db.get('SELECT username FROM users WHERE id = ?', h.created_by) : null;
   return { wid: h.wid, name: h.name, avatar: h.avatar || null, channel: ch?.cid, url: hookUrl(h), created_by: by?.username || null, created_at: h.created_at };
 };
-const hookable = ch => ['text', 'logs'].includes(ch.type || 'text');
+const hookable = ch => (ch.type || 'text') === 'text' && ch.parent_id == null;
 
 function hookChannel(cid, me) {
   const r = C.findChannel(cid, me);

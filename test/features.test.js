@@ -47,14 +47,15 @@ test('channel types: validation, cleaning and who can post', async () => {
   assert.equal((await mkChannel({ name: 'bad', type: 'link', config: { url: 'javascript:alert(1)' } })).body.error, 'bad_link');
   const welcome = (await mkChannel({ name: 'hello', type: 'welcome', config: { join: ['{user} is here', 'no placeholder'], leave: [], allow_chat: false } })).body.channel;
   assert.deepEqual(welcome.config, { allow_chat: false, join: ['{user} is here'], leave: [] });
-  const logs = (await mkChannel({ name: 'logs', type: 'logs' })).body.channel;
+  const logs = (await mkChannel({ name: 'logs', type: 'logs' })).body.channel; // (the old type: a text channel only managers and webhooks post in)
+  assert.equal(logs.type, 'text'); assert.equal(logs.locked, true);
   assert.deepEqual(logs.config, {});
   const shop = (await mkChannel({ name: 'shop', type: 'roles' })).body.channel;
   const board = (await mkChannel({ name: 'best', type: 'starboard', config: { watch: [general, voiceCh, 'nope'], min: 999 } })).body.channel;
   assert.deepEqual(board.config, { watch: [general], min: 100 });
-  const mc = (await mkChannel({ name: 'mc', type: 'game' })).body.channel; // Ember Link channel: not set up yet = managers only, no chat
-  assert.equal(mc.type, 'game');
-  assert.equal(mc.config.setup, false);
+  const mc = (await mkChannel({ name: 'mc', type: 'game' })).body.channel; // (the old type of Minecraft channels)
+  assert.equal(mc.type, 'dynamic');
+  assert.equal(mc.config.plugin, null);
   await alice.a.del(`/api/v1/channels/${mc.cid}`);
   assert.equal((await mkChannel({ name: 'nope', type: 'logs' }, bob)).status, 403);
 
@@ -204,7 +205,7 @@ test('webhooks: manage, execute with the token, embeds, files, rate limit', asyn
   assert.equal((await alice.a.del(`/api/v1/hooks/${h.wid}`)).status, 200);
   assert.equal(token.length, 43);
   // 30 hooks per community
-  const logs = (await alice.a.get(S(''))).body.channels.find(c => c.type === 'logs').cid;
+  const logs = (await alice.a.get(S(''))).body.channels.find(c => c.name === 'logs').cid;
   for (let i = 0; i < 30; i++) await alice.a.post(`/api/v1/channels/${logs}/webhooks`, {});
   assert.equal((await alice.a.post(`/api/v1/channels/${logs}/webhooks`, {})).body.error, 'too_many_webhooks');
   for (const x of (await alice.a.get(`/api/v1/channels/${logs}/webhooks`)).body.webhooks) await alice.a.del(`/api/v1/hooks/${x.wid}`);

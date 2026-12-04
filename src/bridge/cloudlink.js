@@ -1,5 +1,5 @@
 'use strict';
-// CloudLink bridge (ported from Nookara's cloudlink-bridge.js; PROTOCOL §17): a `logs` channel with config.mode = 'cloudlink'
+// CloudLink bridge (ported from Nookara's cloudlink-bridge.js; PROTOCOL §17): a `text` channel with config.mode = 'cloudlink'
 // is joined to a CloudLink 4 WebSocket server's chat. The instance holds one socket per bridge channel (reconnects with
 // backoff) and relays both ways:
 //   - handshake = {"cmd":"handshake"}; then setid (when a username is set) and link (when a room is set)
@@ -36,7 +36,7 @@ const dev = () => env('DEV') === '1';
 
 // ---- config ----
 const cfgOf = ch => { const c = ch?.config; if (c && typeof c === 'object') return c; try { return JSON.parse(c || '{}') || {}; } catch { return {}; } };
-const isCloudlink = ch => !!ch && ch.type === 'logs' && cfgOf(ch).mode === 'cloudlink';
+const isCloudlink = ch => !!ch && (ch.type || 'text') === 'text' && cfgOf(ch).mode === 'cloudlink';
 function isOfficial(u) {
   return OFFICIAL_HOSTS.has(u.hostname.toLowerCase()) && u.protocol === 'wss:' && (!u.port || u.port === '443') && /^\/cl\/?$/.test(u.pathname) && !u.search;
 }
@@ -61,7 +61,7 @@ function cleanUrl(v) {
   return u.href;
 }
 const plain = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
-// communities.cleanConfig delegates here for logs channels: {} = plain webhooks channel
+// communities.cleanConfig delegates here for text channels: {} = no CloudLink
 function cleanChannelConfig(raw, snap, me, current = null) {
   raw = raw && typeof raw === 'object' ? raw : {};
   if (raw.mode !== 'cloudlink') return {};
@@ -312,7 +312,7 @@ class Conn {
 // ---- keep the connections in line with the channels (boot, channel changes, once a minute) ----
 function reconcile() {
   let all;
-  try { all = db.all("SELECT * FROM channels WHERE type = 'logs' ORDER BY community_id, position, id"); } catch { return; }
+  try { all = db.all("SELECT * FROM channels WHERE type = 'text' AND config LIKE '%cloudlink%' ORDER BY community_id, position, id"); } catch { return; }
   const want = new Map(), per = new Map();
   for (const ch of all.filter(isCloudlink)) {
     const n = per.get(ch.community_id) || 0;
@@ -329,7 +329,7 @@ function reconcile() {
 let soon = null, timer = null, unhook = [];
 function channelsChanged() { clearTimeout(soon); soon = setTimeout(reconcile, 300); soon.unref?.(); }
 function onPost(msg, ctx, meta) {
-  if (meta.system || meta.webhook || meta.bridged || ctx.ch.type !== 'logs') return;
+  if (meta.system || meta.webhook || meta.bridged || ctx.ch.type !== 'text') return;
   const conn = conns.get(ctx.ch.id);
   if (conn && isCloudlink(ctx.ch)) { try { conn.outbound(ctx, msg); } catch (e) { console.error('[cloudlink] out', e.message); } }
 }
@@ -345,7 +345,7 @@ function reconnect(ch) {
   if (conn.ws) { try { conn.ws.terminate(); } catch { /* gone */ } } else conn.open();
   return status(ch);
 }
-// Manage channels + a CloudLink logs channel (routes)
+// Manage channels + a CloudLink channel (routes)
 function bridgeChannel(cid, me) {
   const r = C().findChannel(cid, me);
   if (!r.snap.can(me.id, P.MANAGE_CHANNELS)) throw err('not_allowed', 403);

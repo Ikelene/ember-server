@@ -34,7 +34,7 @@ const available = () => { try { return require('./relay/client').registered(); }
 function onMessage(communityId, msg) {
   if (!subs.size || !msg?.channel || !available()) return;
   const snap = require('./communities').snapById(communityId);
-  const ch = snap?.channels.find(x => x.cid === msg.channel);
+  const ch = snap?.byCid(msg.channel);
   if (!ch) return;
   const now = Date.now(), ids = [], marked = [];
   for (const [uid, s] of subs) {

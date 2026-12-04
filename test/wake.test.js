@@ -11,7 +11,7 @@ stub('relay/client', { registered: () => registered, call: async (method, p, bod
 stub('gateway', { peopleChanged: id => changed.push(id), isOnline: id => online.has(id) });
 const users = { 1: { id: 1, principal: 'v:11', nookara_id: 11 }, 2: { id: 2, principal: 'v:12', nookara_id: 12 }, 3: { id: 3, principal: 'l:3', nookara_id: null }, 4: { id: 4, principal: 'v:14', nookara_id: 14 } };
 stub('auth', { userById: id => users[id] || null });
-const snap = { channels: [{ cid: 'c1' }], isMember: uid => uid !== 4, canView: (ch, uid) => uid !== 2 };
+const snap = { byCid: cid => (cid === 'c1' ? { cid } : null), isMember: uid => uid !== 4, canView: (ch, uid) => uid !== 2 };
 stub('communities', { snapById: () => snap });
 const W = require('../src/wake');
 

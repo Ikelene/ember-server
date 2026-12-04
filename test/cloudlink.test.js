@@ -138,27 +138,26 @@ test('SSRF: private, loopback, link-local and odd ports are refused outside dev 
   } finally { process.env.EMBER_DEV = '1'; }
 });
 
-test('export / import keeps CloudLink and game channel settings', async () => {
-  await alice.a.post(S('/channels'), { name: 'mc', type: 'game', config: { purpose: 'chat', address: 'mc.example.net', events: { death: false } } });
+test('export / import keeps CloudLink settings and what plugins remembered', async () => {
+  await alice.a.post(S('/channels'), { name: 'mc', type: 'game' });
+  require('../src/db').run("UPDATE channels SET config = ? WHERE name = 'mc'", JSON.stringify({ plugin: 'g0123456789abcdef', app: { id: 'minecraft', name: 'Minecraft', icon: 'pickaxe' }, access: 'everyone', mode: 'chat', state: { purpose: 'chat', address: 'mc.example.net' } }));
   const zip = (await alice.a.get(S('/export'))).body;
   const cj = JSON.parse(strFromU8(unzipSync(new Uint8Array(zip))['community.json']));
   assert.equal(cj.channels.find(c => c.name === 'cl2').config.mode, 'cloudlink');
-  assert.equal(cj.channels.find(c => c.name === 'mc').type, 'game');
+  assert.equal(cj.channels.find(c => c.name === 'mc').type, 'dynamic');
   assert.equal((await alice.a.del(S(''))).status, 200);
   const f = new FormData(); f.append('file', new Blob([zip]), 'x.zip');
   const r = await alice.a.raw('POST', '/api/v1/import', f);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   sid = r.body.sid;
   const chans = (await alice.a.get(S(''))).body.channels;
-  const cls = chans.filter(c => c.type === 'logs' && c.config.mode === 'cloudlink');
+  const cls = chans.filter(c => c.type === 'text' && c.config.mode === 'cloudlink');
   assert.equal(cls.length, 3);
   assert.equal(cls.find(c => c.name === 'global').config.url, clUrl);
   assert.equal(chans.find(c => c.name === 'cl2').config.url, clUrl);
   const mc = chans.find(c => c.name === 'mc');
-  assert.equal(mc.type, 'game');
-  assert.equal(mc.config.purpose, 'chat');
-  assert.equal(mc.config.instance, null); // links don't travel
-  assert.equal(mc.config.setup, false);
-  assert.equal(mc.config.events.death, false);
-  assert.equal(mc.config.address, 'mc.example.net');
+  assert.equal(mc.type, 'dynamic');
+  assert.equal(mc.config.plugin, null); // links don't travel, what the plugin remembered does
+  assert.equal(mc.config.access, 'managers');
+  assert.equal(JSON.parse(require('../src/db').get("SELECT config FROM channels WHERE name = 'mc'").config).state.address, 'mc.example.net');
 });

@@ -58,7 +58,7 @@ function resolver(c, snap, ch) {
     return roleId(c, r);
   };
   const channel = (cid, me) => {
-    const x = snap.channels.find(y => y.cid === cid);
+    const x = snap.byCid(cid);
     if (!x || !snap.canView(x, me.id)) return null;
     resolved.channels[x.id] = { id: String(x.id), name: x.name, type: x.type === 'voice' ? 2 : 0, permissions: B().permsToDiscord(snap.chPerms(x, me.id)) };
     return String(x.id);
@@ -90,7 +90,7 @@ function convert(def, v, ctx, me) {
     case OPT.CHANNEL: {
       const id = ctx.channel(String(v), me);
       if (!id) throw bad(name, 'unknown channel');
-      if (def.channel_types?.length) { const ch = ctx.snap.channels.find(x => x.id === Number(id)); if (!def.channel_types.includes(ch.type === 'voice' ? 2 : 0)) throw bad(name, 'wrong kind of channel'); }
+      if (def.channel_types?.length) { const ch = ctx.snap.channel(Number(id)); if (!def.channel_types.includes(ch.type === 'voice' ? 2 : 0)) throw bad(name, 'wrong kind of channel'); }
       return id;
     }
     case OPT.MENTIONABLE: {

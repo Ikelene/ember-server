@@ -1,16 +1,7 @@
-#!/usr/bin/env node
-// Ember Link gateway simulator: pretends to be a Minecraft server (Paper / Fabric / Velocity) talking to a
-// ember-server instance's game gateway (PROTOCOL §18), the way the plugin does after `bonfire server <url>`.
-// Node 22+ (uses the built-in WebSocket), no dependencies. Copied from Nookara's scripts/game-gateway-sim.js.
-//
-// As a library:   const { SimServer } = require('./game-gateway-sim');
-// As a CLI:       node game-gateway-sim.js --url http://localhost:4100 --key sim-key.pem
-//                 (--url takes the instance URL like `bonfire server <url>` does, or a full ws(s)://.../game-gateway URL)
-//                 then type:  chat <name> <text> | event <kind> <name> [text] | cmd <command> | rcon <command>
-//                             link <CODE> | unlink | status | log <text> | stop | quit
-//                 --vectors <file>  checks the identity math against mc-bonfire/test-vectors.json and exits
+'use strict';
+// Ember Link before 0.3, pretended: a Minecraft server on /game-gateway, protocol 1 (old-ember-link.test.js).
 const crypto = require('crypto');
-const { SIGN_CONTEXT } = require('../src/compat');
+const { SIGN_CONTEXT } = require('../../src/compat');
 const fs = require('fs');
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -141,33 +132,3 @@ class SimServer {
 }
 
 module.exports = { SimServer, keypair, identity, png, gatewayUrl };
-
-// ── CLI ──
-if (require.main === module) {
-  const args = process.argv.slice(2);
-  const opt = k => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : undefined; };
-  if (opt('vectors')) {
-    const v = JSON.parse(fs.readFileSync(opt('vectors'), 'utf8'));
-    const k = keypair({ seed: Buffer.from(v.seed_hex, 'hex') });
-    const sig = crypto.sign(null, Buffer.from(v.signed_string, 'utf8'), k.priv).toString('base64');
-    const ok = { spki: k.spki.toString('base64') === v.spki_b64, iid: k.iid === v.iid, pairing_tag: k.tag === v.pairing_tag, signature: sig === v.sig_b64 };
-    console.log(ok);
-    process.exit(Object.values(ok).every(Boolean) ? 0 : 1);
-  }
-  const sim = new SimServer({ url: opt('url') || 'http://localhost:4100', keyFile: opt('key') || 'sim-key.pem', platform: opt('platform') || 'paper', listing: opt('listing') || 'public', log: true });
-  console.log(`iid ${sim.iid}  pairing tag ${sim.tag}`);
-  sim.connect().then(() => console.log('ready')).catch(e => console.log('connect failed', e.message));
-  const nat = { uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', name: 'Notch', display: '[Admin] Notch' };
-  require('readline').createInterface({ input: process.stdin }).on('line', async line => {
-    const [cmd, ...rest] = line.trim().split(' ');
-    if (cmd === 'chat') sim.chat({ ...nat, name: rest[0] || nat.name }, rest.slice(1).join(' ') || 'hello');
-    else if (cmd === 'event') sim.event(rest[0], { ...nat, name: rest[1] || nat.name, text: rest.slice(2).join(' ') || undefined });
-    else if (cmd === 'cmd' || cmd === 'rcon') sim.localCommand(rest.join(' '), cmd === 'rcon' ? 'rcon' : 'console');
-    else if (cmd === 'link') console.log(await sim.link(rest[0]).catch(e => e.message));
-    else if (cmd === 'unlink') sim.unlink();
-    else if (cmd === 'status') sim.sendStatus();
-    else if (cmd === 'log') sim.log_([rest.join(' ')]);
-    else if (cmd === 'stop') sim.stop();
-    else if (cmd === 'quit') process.exit(0);
-  });
-}
