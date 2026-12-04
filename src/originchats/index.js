@@ -128,13 +128,13 @@ config.events.on('change', () => setImmediate(() => { for (const x of all) { con
 function handleHttp(a, req, res, pathname) {
   const place = placeOf(req, pathname);
   if (!place) return false;
-  const send = (status, obj) => { a.send(res, status, obj); return true; };
+  const send = (status, obj) => { a.send(res, status, JSON.parse(M.filesOut(JSON.stringify(obj), place))); return true; };
   const go = url => { res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' }); res.end(); return true; };
   const c = on() ? communityAt(place) : null;
   if (place.path.startsWith('/uploads/') && req.method !== 'POST') return false; // (files are files, at either name)
   if (!c || !takes(c)) return send(404, { error: 'not_found' });
   if (req.method === 'POST' && place.path === '/attachments/upload') {
-    upload(c, place, req).then(out => a.send(res, 200, out)).catch(e => {
+    upload(c, place, req).then(out => send(200, out)).catch(e => {
       if (!e.code) console.error('[originchats] upload', e.stack || e.message);
       if (res.headersSent) return res.destroy();
       if (e.status === 429) res.setHeader('Retry-After', '20');
@@ -152,6 +152,8 @@ function handleHttp(a, req, res, pathname) {
     if (!m[2]) return go(`https://originchats.com/invite/${encodeURIComponent(place.address)}/${encodeURIComponent(m[1])}`);
     return send(200, { valid: !!inv, code: inv?.code || m[1], ...(inv ? { expires_at: inv.expires_at ? M.sec(inv.expires_at) : null } : { reason: 'invite_invalid' }), server: info() });
   }
+  const pic = M.pictureAt(place.path);
+  if (pic) return go(pic);
   if (place.path.startsWith('/emojis/')) return require('../uploads').serveEmoji(req, res, place.path) || send(404, { error: 'not_found' });
   m = /^\/stickers\/(\d{1,13})(?:\.[a-z]{3,4})?$/.exec(place.path);
   if (m) { const s = db.get('SELECT * FROM stickers WHERE tid = ? AND community_id = ?', require('../util').idOfNumber('t', m[1]), c.id); return s ? go(C().stickerView(s).url) : send(404, { error: 'not_found' }); }

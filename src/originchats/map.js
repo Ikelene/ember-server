@@ -101,7 +101,8 @@ class Space {
   user(u, statusOf) {
     const name = nameOf(u), v = C().memberView(this.snap, u), shown = v.display_name || '';
     const pfp = http(v.profile?.pfp) || http(u.pfp), home = homeOf(u.principal);
-    const nick = shown && shown !== name && shown.toLowerCase() !== str(u.username).toLowerCase() ? shown : null;
+    // (their app shows the nickname: without one everybody from elsewhere would be "name~home" in its lists)
+    const nick = home !== ROTUR ? shown || str(u.username).split('@')[0] : shown && shown !== name && shown.toLowerCase() !== str(u.username).toLowerCase() ? shown : null;
     return {
       id: idOf(u.principal), username: name, nickname: nick, roles: this.rolesOf(u.id), color: this.ordered.find(r => r.color && this.snap.roleIds(u.id).has(r.id))?.color || null,
       ...(pfp ? { pfp, pfp_url: pfp } : {}), home_server: `https://${home}`,
@@ -292,6 +293,25 @@ function assetUrl(where, kind, id) {
   return m && m[1].includes('.') ? `https://${m[1].toLowerCase()}/${kind}${m[2]}/${id}` : null; // (what their app asks for when the address has a path)
 }
 
+// ---------- pictures ----------
+// Their app loads pictures through wsrv.nl, which refuses every .cc name, unless they come from a server somebody added there. So this
+// homeserver's files and Nookara's pictures go out with the server's own address, and come back as what they are. On the packet's
+// JSON, whatever the picture is of. A server with a path in its address doesn't count as one there: nothing is changed then
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PATH = String.raw`\/(?:uploads|assets)\/[^\s"\\<>()]+?`, PICTURE = String.raw`\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov)(?![\w.-])`;
+const nookaraHosts = () => String.raw`(?:(?:cdn|e-[a-z0-9-]{1,40})\.)?${esc(nookaraHost())}`;
+function filesOut(json, place) {
+  if (place.address.includes('/')) return json;
+  return json.replaceAll(`${new URL(config.publicUrl()).origin}/uploads/`, `${place.base}/uploads/`)
+    .replace(new RegExp(`https://(${nookaraHosts()})(${PATH}${PICTURE})`, 'gi'), (all, host, path) => `${place.base}/picture/${host.toLowerCase()}${path}`);
+}
+function filesIn(json, place) {
+  if (place.address.includes('/')) return json;
+  return json.replaceAll(`${place.base}/uploads/`, `${new URL(config.publicUrl()).origin}/uploads/`).replace(new RegExp(`${esc(place.base)}/picture/(${nookaraHosts()}${PATH}${PICTURE})`, 'gi'), 'https://$1');
+}
+// /picture/<host>/<path> -> where that picture is, null when it's none of Nookara's
+const pictureAt = path => { const m = new RegExp(`^/picture/(${nookaraHosts()}${PATH}${PICTURE})$`, 'i').exec(path); return m && !m[1].includes('..') ? `https://${m[1]}` : null; };
+
 // ---------- files and embeds ----------
 const MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav',
@@ -317,4 +337,4 @@ function embedOut(e) {
   return out.title || out.description || out.author || out.footer || out.fields || out.image || out.thumbnail || out.video ? out : null;
 }
 
-module.exports = { ROTUR, Space, idOf, principalOf, nameOf, userFrom, homeOf, nookaraHost, sec, http, attachmentOut };
+module.exports = { ROTUR, Space, idOf, principalOf, nameOf, userFrom, homeOf, nookaraHost, sec, http, attachmentOut, filesOut, filesIn, pictureAt };

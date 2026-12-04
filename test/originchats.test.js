@@ -372,6 +372,20 @@ test('a name of its own for every server, and no other name counts', async () =>
   const sid = Object.keys((await c.ask({ cmd: 'sticker_list' })).stickers)[0], m = await c.ask({ cmd: 'message_new', channel: general.name, content: `<sticker:oc-${cove.slug}.example.test/${sid}>` });
   assert.equal(m.message.content, `<sticker:oc-${cove.slug}.example.test/${sid}>`);
   assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.message.id)).message.sticker.tid, sticker);
+  // pictures go out with the server's own address (their app can't load the others) and are what they were in here
+  const at = `http://oc-${cove.slug}.example.test`, pub = new URL(config.publicUrl()).origin;
+  const said = `${pub}/uploads/a/b.png and https://cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`;
+  const pic = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: said })).body.message;
+  const there = (await c.wait(p => p.cmd === 'message_new' && p.message.id === pic.id)).message;
+  assert.equal(there.content, `${at}/uploads/a/b.png and ${at}/picture/cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`);
+  const back = await c.ask({ cmd: 'message_new', channel: general.name, content: there.content });
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === back.message.id)).message.body, said);
+  const get = path => new Promise((ok, no) => http.get(`http://${host}${path}`, { headers: { Host: `oc-${cove.slug}.example.test` } }, r => { r.resume(); ok([r.statusCode, r.headers.location]); }).on('error', no));
+  assert.deepEqual(await get('/picture/cdn.nookara.cc/uploads/x/y.gif'), [302, 'https://cdn.nookara.cc/uploads/x/y.gif']);
+  for (const p of ['/picture/evil.test/uploads/x.gif', '/picture/cdn.nookara.cc.evil.test/uploads/x.gif', '/picture/s-me.nookara.cc/uploads/x.gif', '/picture/nookara.cc/login']) assert.equal((await get(p))[0], 404, p);
+  // people from elsewhere are called their plain name in its lists
+  const olive = (await c.ask({ cmd: 'users_list' })).users.find(u => /^olive~/.test(u.username));
+  assert.equal(olive.nickname, 'olive');
   await gone(c);
   // a server of somebody else that passes connections on to here gets no key for its own address
   assert.equal(await fails(connect(host, { headers: { Host: `oc-${cove.slug}.evil.test` } })) !== null, true);

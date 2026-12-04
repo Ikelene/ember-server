@@ -49,7 +49,7 @@ class Conn {
   }
 
   // ---------- the wire ----------
-  write(o) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
+  write(o) { if (this.ws.readyState === 1) this.ws.send(T.filesOut(JSON.stringify(o), this.place)); }
   // (while a command changes something, what it causes waits: the answer is one of those, see echo)
   say(o) { if (this.held) this.held.push(o); else this.write(o); }
   answer(p, o) { this.write({ cmd: p.cmd, ...o, ...(p.listener !== undefined ? { listener: p.listener } : {}) }); }
@@ -68,7 +68,7 @@ class Conn {
   }
   take(raw, binary) {
     if (!this.fps.hit('x')) return this.end(1008, 'rate_limited');
-    let p; try { p = binary ? null : JSON.parse(raw.toString()); } catch { return; }
+    let p; try { p = binary ? null : JSON.parse(T.filesIn(raw.toString(), this.place)); } catch { return; }
     if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.cmd !== 'string') return;
     const at = Date.now();
     if (p.cmd === 'ping') return this.answer(p, { sent_at: p.sent_at, server_received_at: sec(at), server_sent_at: sec(Date.now()) });
