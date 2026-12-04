@@ -2003,7 +2003,7 @@ Limits: 48 KB, 300 parts, 8 levels deep. A view with a mistake in it is refused 
 
 Every part is `{ type, … }`. Any of them may have `only: "managers"`: it is taken out on the homeserver before the view goes to anyone else. Unknown fields are dropped.
 
-**Text** is a string, or a list of pieces `[{ text, color?: "#rrggbb", b?, i?, u?, s?, code?, link? }]`. It is never markdown, so there is nothing to parse. `tone` is `neutral`, `accent`, `success`, `warning` or `danger`. `icon` is a name from 18.5. Ids are `[A-Za-z0-9_.:-]`, at most 64, start with a letter, digit or `_`, and are used once per view.
+**Text** is a string, or a list of pieces `[{ text, color?: "#rrggbb", b?, i?, u?, s?, code?, link? }]`. It is never markdown, so there is nothing to parse. `tone` is `neutral`, `accent`, `success`, `warning` or `danger`. `icon` is a name from 18.5. An `image` (of a `card` or a `list` item) is an http(s) address, or `"plugin:icon"` for the icon the plugin sent. Ids are `[A-Za-z0-9_.:-]`, at most 64, start with a letter, digit or `_`, and are used once per view.
 
 | Layout | |
 | --- | --- |

@@ -54,7 +54,7 @@ function url(v, path) {
 
 // ---------- the nodes ----------
 class Cleaner {
-  constructor({ maxNodes = MAX.nodes, shared = false } = {}) { this.maxNodes = maxNodes; this.shared = shared; /* the same for everyone: a message */ this.count = 0; this.ids = new Set(); }
+  constructor({ maxNodes = MAX.nodes, shared = false, icon = null } = {}) { this.maxNodes = maxNodes; this.selfIcon = icon; this.shared = shared; /* the same for everyone: a message */ this.count = 0; this.ids = new Set(); }
   text(n, k, path, max, required) {
     const v = rich(n[k], `${path}.${k}`, max);
     if (required && !plainOf(v).trim()) throw bad(`${path}.${k}`, 'is required');
@@ -79,6 +79,8 @@ class Cleaner {
     if (!Number.isFinite(v)) throw bad(`${path}.${k}`, 'must be a number');
     return Math.min(Math.max(v, lo), hi);
   }
+  // a picture: an address, or 'plugin:icon' for the plugin's own icon (nothing when it has none)
+  img(v, path) { return v === 'plugin:icon' ? this.selfIcon || undefined : v ? url(v, path) : undefined; }
   icon(v) { return ICONS.has(v) ? v : undefined; }
   badge(b, path) {
     const x = isObj(b) ? b : { text: b };
@@ -129,7 +131,7 @@ const NODES = {
   column: (c, n, p, d) => ({ ...box(c, n, p, d), align: c.pick(n, 'align', ['start', 'center', 'end', 'stretch'], p) }),
   row: (c, n, p, d) => ({ ...box(c, n, p, d), align: c.pick(n, 'align', ['start', 'center', 'end', 'stretch'], p), justify: c.pick(n, 'justify', ['start', 'center', 'end', 'between'], p) }),
   grid: (c, n, p, d) => ({ ...box(c, n, p, d), columns: Math.trunc(c.num(n, 'columns', p, 1, 6, 2)) }),
-  card: (c, n, p, d) => ({ title: c.text(n, 'title', p, 200), subtitle: c.text(n, 'subtitle', p, 300), icon: c.icon(n.icon), image: n.image ? url(n.image, `${p}.image`) : undefined, pixelated: n.pixelated === true || undefined, tone: c.pick(n, 'tone', TONES, p), badges: c.badges(n, p), ...box(c, n, p, d) }),
+  card: (c, n, p, d) => ({ title: c.text(n, 'title', p, 200), subtitle: c.text(n, 'subtitle', p, 300), icon: c.icon(n.icon), image: c.img(n.image, `${p}.image`), pixelated: n.pixelated === true || undefined, tone: c.pick(n, 'tone', TONES, p), badges: c.badges(n, p), ...box(c, n, p, d) }),
   form: (c, n, p, d) => ({ id: c.id(n, p), ...box(c, n, p, d) }),
   divider: () => ({}),
   spacer: () => ({}),
@@ -152,7 +154,7 @@ const NODES = {
         const value = x.value === undefined ? undefined : str(x.value, 100);
         if (id && (!value || seen.has(value))) throw bad(`${q}.value`, 'every item of a list with an id needs a value of its own');
         seen.add(value);
-        return { value, title: c.text(x, 'title', q, 200, true), text: c.text(x, 'text', q, 500), image: x.image ? url(x.image, `${q}.image`) : undefined, pixelated: x.pixelated === true || undefined, icon: c.icon(x.icon), tone: c.pick(x, 'tone', TONES, q), badges: c.badges(x, q) };
+        return { value, title: c.text(x, 'title', q, 200, true), text: c.text(x, 'text', q, 500), image: c.img(x.image, `${q}.image`), pixelated: x.pixelated === true || undefined, icon: c.icon(x.icon), tone: c.pick(x, 'tone', TONES, q), badges: c.badges(x, q) };
       }),
     };
   },
@@ -199,10 +201,10 @@ function oneOf(c, n, p, max) {
 const tidy = v => JSON.parse(JSON.stringify(v)); // (drops the undefined ones)
 const sized = v => { const out = tidy(v); if (Buffer.byteLength(JSON.stringify(out)) > MAX.bytes) throw bad('view', `is over ${MAX.bytes / 1024} KB`); return out; };
 // { mode: 'ui', body: [node] } or { mode: 'chat', header?: [node], notice?, placeholder?, readonly? }, both with access and settings
-function cleanView(raw) {
+function cleanView(raw, icon) {
   if (!isObj(raw)) throw bad('view', 'must be an object');
   if (!['ui', 'chat'].includes(raw.mode)) throw bad('view.mode', 'must be "ui" or "chat"');
-  const c = new Cleaner();
+  const c = new Cleaner({ icon });
   const base = { mode: raw.mode, access: c.pick(raw, 'access', ['everyone', 'managers'], 'view', 'everyone'), settings: raw.settings === true || undefined };
   if (raw.mode === 'ui') return sized({ ...base, title: rich(raw.title, 'view.title', 100), body: c.nodes(raw.body, 'view.body') });
   const header = raw.header === undefined ? undefined : c.nodes(raw.header, 'view.header');
@@ -210,8 +212,8 @@ function cleanView(raw) {
   return sized({ ...base, header, notice, placeholder: raw.placeholder == null ? undefined : str(raw.placeholder, 100), readonly: raw.readonly === true || undefined });
 }
 // what a plugin puts on a message of its own: { color, badges, style: 'message' | 'event', icon, tone, ui: [node] }
-function cleanMessageExtras(raw) {
-  const c = new Cleaner({ maxNodes: MAX.messageNodes, shared: true }), x = isObj(raw) ? raw : {};
+function cleanMessageExtras(raw, icon) {
+  const c = new Cleaner({ icon, maxNodes: MAX.messageNodes, shared: true }), x = isObj(raw) ? raw : {};
   return sized({
     color: HEX.test(String(x.color || '')) ? String(x.color).toLowerCase() : undefined, badges: c.badges(x, 'message'),
     style: c.pick(x, 'style', ['message', 'event'], 'message') === 'event' ? 'event' : undefined, icon: c.icon(x.icon), tone: c.pick(x, 'tone', TONES, 'message'),

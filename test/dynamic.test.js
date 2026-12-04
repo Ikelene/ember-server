@@ -225,5 +225,7 @@ test('views: bad ones are refused with where (unit)', () => {
   assert.throws(() => U.cleanView({ mode: 'ui', body: [deep] }), e => /nested deeper/.test(e.extra.message));
   assert.throws(() => U.cleanView({ mode: 'ui', body: Array.from({ length: 400 }, () => ({ type: 'divider' })) }), e => /at most 300/.test(e.extra.message));
   assert.deepEqual(U.cleanView({ mode: 'ui', body: [{ type: 'text', text: [{ text: 'a', b: true, color: '#FF0000', onclick: 'x' }], style: 'x' }] }).body, [{ type: 'text', text: [{ text: 'a', color: '#ff0000', b: true }] }]);
+  const own = icon => U.cleanView({ mode: 'ui', body: [{ type: 'card', image: 'plugin:icon' }] }, icon).body[0].image; // the plugin's own icon
+  assert.equal(own('https://x.example/i.png'), 'https://x.example/i.png'); assert.equal(own(null), undefined);
   assert.throws(() => U.cleanMessageExtras({ ui: [{ type: 'badge', text: 'x', only: 'managers' }] }), e => e.extra.path === 'message.ui[0].only');
 });

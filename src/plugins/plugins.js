@@ -233,7 +233,7 @@ const communityOf = x => db.get('SELECT * FROM communities WHERE id = ?', x.comm
 
 // the plugin draws a channel again: everyone who has it open sees it at once
 function setView(iid, cid, raw) {
-  const ch = attachedChannel(iid, cid), view = U.cleanView(raw), str = JSON.stringify(view);
+  const ch = attachedChannel(iid, cid), view = U.cleanView(raw, instanceRow(iid)?.icon_url), str = JSON.stringify(view);
   const old = viewRow(ch), c = communityOf(ch);
   if (old?.raw === str) return old.rev;
   db.run(`INSERT INTO dynamic_views (channel_id, plugin, view, rev, updated_at) VALUES (?, ?, ?, 1, ?)
@@ -255,7 +255,7 @@ function setView(iid, cid, raw) {
 function setPersonal(iid, cid, user, raw) {
   const ch = attachedChannel(iid, cid), snap = C().snapById(ch.community_id);
   if (!user || !snap.isMember(user.id) || !snap.canView(snap.byCid(ch.cid), user.id)) throw err('unknown_user', 404);
-  const k = `${ch.cid}:${user.id}`, view = raw == null ? null : U.viewFor(U.cleanView(raw), isManager(snap, user.id));
+  const k = `${ch.cid}:${user.id}`, view = raw == null ? null : U.viewFor(U.cleanView(raw, instanceRow(iid)?.icon_url), isManager(snap, user.id));
   if (!view && !personal.has(k)) return;
   const rev = ++personalRev;
   personal.delete(k);
@@ -372,7 +372,7 @@ const avatarOf = async v => { const S = require('./skins'); return S.hashOf(v) ?
 async function sendMessage(iid, d) {
   const inst = instanceRow(iid), a = U.isObj(d.author) ? d.author : {};
   attachedChannel(iid, d.channel);
-  const app = { id: appOf(inst).id, name: appOf(inst).name, plugin: iid, ...U.cleanMessageExtras({ ...d, color: a.color, badges: a.badges }) };
+  const app = { id: appOf(inst).id, name: appOf(inst).name, plugin: iid, ...U.cleanMessageExtras({ ...d, color: a.color, badges: a.badges }, inst.icon_url) };
   const avatar = (await avatarOf(a.avatar)) || inst.icon_url, ch = attachedChannel(iid, d.channel); // (it may have been detached while the picture loaded)
   if (cfgOf(ch).mode !== 'chat') throw err('not_a_chat', 409, { message: 'Show a view with mode "chat" in this channel first.' });
   return M().postBridged(ch, { platform: app.id, name: plainText(a.name, 80) || nameOf(inst), avatar, body: quiet(d.text), replyTo: d.reply_to, app });
@@ -388,7 +388,7 @@ function ownMessage(iid, id) {
 // { id, text?, and any of style, icon, tone, color, badges, ui (null takes it away) }: what isn't there stays
 function editMessage(iid, d) {
   const m = ownMessage(iid, d.id), keys = ['style', 'icon', 'tone', 'color', 'badges', 'ui'];
-  const extras = U.cleanMessageExtras(Object.fromEntries(keys.map(k => [k, d[k] === undefined ? m.app[k] : d[k] === null ? undefined : d[k]])));
+  const extras = U.cleanMessageExtras(Object.fromEntries(keys.map(k => [k, d[k] === undefined ? m.app[k] : d[k] === null ? undefined : d[k]])), instanceRow(iid)?.icon_url);
   return M().editBridged(m.id, d.text === undefined ? m.body : quiet(d.text), { id: m.app.id, name: m.app.name, plugin: iid, ...extras });
 }
 const deleteMessage = (iid, id) => M().deleteBridged(ownMessage(iid, id).id);
