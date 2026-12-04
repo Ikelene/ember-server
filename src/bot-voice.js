@@ -54,14 +54,14 @@ async function handleOp(g, me, ev) {
 
 const drop = g => { if (g.voiceSock) V().leave(g.voiceSock); };
 
-// the state of one voice channel changed: [{ channel, user, present, muted, deafened }] per person who joined, left or changed flags
+// the state of one voice channel changed: [{ channel, user, present, muted, deafened, camera, streaming }] per person who joined, left or changed flags
 function diff(obj) {
   const now = new Map((obj.users || []).map(u => [u.id, u]));
   const was = prev.get(obj.channel) || new Map();
   const out = [];
   for (const [id, u] of now) {
     const o = was.get(id);
-    if (!o || o.muted !== u.muted || o.deafened !== u.deafened) out.push({ principal: id, username: u.username, present: true, muted: u.muted, deafened: u.deafened });
+    if (!o || o.muted !== u.muted || o.deafened !== u.deafened || !!o.camera !== !!u.camera || !!o.streaming !== !!u.streaming) out.push({ principal: id, username: u.username, present: true, muted: u.muted, deafened: u.deafened, camera: !!u.camera, streaming: !!u.streaming });
   }
   for (const [id, o] of was) if (!now.has(id)) out.push({ principal: id, username: o.username, present: false, muted: false, deafened: false });
   if (now.size) prev.set(obj.channel, now); else prev.delete(obj.channel);
@@ -70,14 +70,14 @@ function diff(obj) {
 
 const stateObj = (c, ch, uidOf, u, present) => ({
   guild_id: String(c.id), channel_id: present ? String(ch.id) : null, user_id: String(uidOf(u.principal) ?? 0),
-  mute: false, deaf: false, self_mute: !!u.muted, self_deaf: !!u.deafened, suppress: false, member: { user: { id: String(uidOf(u.principal) ?? 0), username: u.username, bot: String(u.principal).startsWith('b:') } },
+  mute: false, deaf: false, self_mute: !!u.muted, self_deaf: !!u.deafened, self_video: !!u.camera, self_stream: !!u.streaming, suppress: false, member: { user: { id: String(uidOf(u.principal) ?? 0), username: u.username, bot: String(u.principal).startsWith('b:') } },
 });
 
 // viewer: a bot's user id: only the voice channels it can see (PROTOCOL §6.5)
 function voiceStates(c, snap, uidOf, viewer = null) {
   const out = [];
   for (const ch of snap.channels.filter(x => x.type === 'voice' && (viewer == null || snap.canView(x, viewer))))
-    for (const u of V().voiceIn.get(`bf_${ch.cid}`)?.values() || []) out.push(stateObj(c, ch, uidOf, { principal: u.id, username: u.username, muted: u.muted, deafened: u.deafened }, true));
+    for (const u of V().voiceIn.get(`bf_${ch.cid}`)?.values() || []) out.push(stateObj(c, ch, uidOf, { principal: u.id, username: u.username, muted: u.muted, deafened: u.deafened, camera: u.camera, streaming: u.streaming }, true));
   return out;
 }
 

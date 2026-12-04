@@ -155,6 +155,40 @@ test('a dropped socket parks the call; a new socket resumes it with the token, o
   wd.close();
 });
 
+test('who streams or has a camera on is in the voice channel list, for people outside the call too', async () => {
+  // (accounts from the test above: sign-ups from one address are limited)
+  const again = async u => { const r = await api(inst.url).post('/api/v1/auth/login', { username: u, password: 'password123' }); return { ...r.body, a: api(inst.url, r.body.session) }; };
+  const hana = await again('carol'), ivan = await again('dave');
+  const oa = api(inst.url, (await api(inst.url).post('/api/v1/auth/login', { username: 'alice', password: 'password123' })).body.session);
+  const sid = (await oa.get('/api/v1/servers')).body.servers[0].sid;
+  const vc = (await oa.get(`/api/v1/servers/${sid}`)).body.channels.find(c => c.type === 'voice').cid, room = 'bf_' + vc;
+  await hana.a.post(`/api/v1/servers/${sid}/join`); await ivan.a.post(`/api/v1/servers/${sid}/join`);
+  const wh = await wsClient(inst.url).login(hana.session), wi = await wsClient(inst.url).login(ivan.session);
+  const states = () => wi.frames.filter(f => f.type === 'chat_voice_state' && f.channel === vc);
+  const flags = u => [u.camera, u.streaming];
+  const seen = want => wi.waitFor(() => { const s = states().at(-1); return !!s?.users[0] && JSON.stringify(flags(s.users[0])) === JSON.stringify(want); });
+  const sdp = ['v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'a=mid:0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:1', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:2', ''].join('\r\n');
+  const publish = async (nonce, tracks) => { wh.send({ type: 'chat_rtc_publish', nonce, room, sessionDescription: { type: 'offer', sdp }, tracks }); const r = await wh.waitFor(f => f.nonce === nonce); assert.equal(r.type, 'chat_rtc_published', JSON.stringify(r)); };
+  wh.send({ type: 'chat_rtc_join', nonce: 'h1', room });
+  await wh.waitFor(f => f.type === 'chat_rtc_joined' && f.nonce === 'h1');
+  await publish('h2', [{ mid: '0', trackName: 'audio' }]);
+  wh.send({ type: 'chat_rtc_connected', room });
+  await seen([false, false]);
+  await publish('h3', [{ mid: '1', trackName: 'camera' }]);
+  await seen([true, false]);
+  await publish('h4', [{ mid: '2', trackName: 'screen' }]);
+  await seen([true, true]);
+  assert.deepEqual(flags((await ivan.a.get(`/api/v1/servers/${sid}`)).body.voice[vc][0]), [true, true]); // (somebody who opens the app now)
+  wh.send({ type: 'chat_rtc_close', nonce: 'h5', room, tracks: ['camera'] });
+  await seen([false, true]);
+  wh.send({ type: 'chat_rtc_close', nonce: 'h6', room, tracks: ['screen', 'screen_audio'] });
+  await seen([false, false]);
+  const n = states().length;
+  wh.send({ type: 'chat_rtc_leave' });
+  await wi.waitFor(() => states().at(-1).users.length === 0);
+  assert.equal(states().length, n + 1); // (one update for leaving)
+});
+
 test('channel permissions in a call (PROTOCOL §6.5): a track must be what its m= section is; losing Speak closes the track, losing Connect ends the call', async () => {
   const reg = async u => { const r = await api(inst.url).post('/api/v1/auth/register', { username: u, password: 'password123' }); return { ...r.body, a: api(inst.url, r.body.session) }; };
   const erin = await reg('erin');

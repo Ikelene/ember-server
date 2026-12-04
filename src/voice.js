@@ -57,7 +57,7 @@ const backendOf = p => (p?.backend === 'broker' ? broker().R : R);
 const available = () => configured() || broker().available();
 
 // ---------- rooms ----------
-const voiceIn = new Map();   // room -> Map(userId -> { id, username, muted, deafened, since })
+const voiceIn = new Map();   // room -> Map(userId -> { id, username, muted, deafened, camera, streaming, since })
 const rtcRooms = new Map();  // room -> Map(socket -> participant); socket identity keeps one tab from removing another
 const rtcBySocket = new WeakMap();
 const rtcOf = room => { if (!rtcRooms.has(room)) rtcRooms.set(room, new Map()); return rtcRooms.get(room); };
@@ -72,7 +72,21 @@ const rtcPublic = room => {
     return { userId: p.principal, username: p.username, call: p.call, ...extOf(p), tracks: p.tracks, watchers: [...seen.values()] };
   });
 };
-const rtcBroadcast = room => { const payload = { type: 'chat_rtc_room', room, people: rtcPublic(room) }; for (const p of rtcOf(room).values()) gw().send(p.sock, payload); };
+const rtcBroadcast = room => { const payload = { type: 'chat_rtc_room', room, people: rtcPublic(room) }; for (const p of rtcOf(room).values()) gw().send(p.sock, payload); syncVideo(room); };
+// camera / streaming = what this account sends right now (from any of its tabs), for the voice channel list
+const videoOf = (room, userId) => {
+  const names = new Set([...(rtcRooms.get(room)?.values() || [])].filter(p => p.connected && p.userId === userId).flatMap(p => p.tracks.map(t => t.trackName)));
+  return { camera: names.has('camera'), streaming: names.has('screen') };
+};
+function syncVideo(room) {
+  let changed = false;
+  for (const [userId, v] of voiceIn.get(room) || []) {
+    if (![...(rtcRooms.get(room)?.values() || [])].some(p => p.connected && p.userId === userId)) continue; // (leaving: voiceLeft tells everyone, or bridged)
+    const now = videoOf(room, userId);
+    if (!!v.camera !== now.camera || !!v.streaming !== now.streaming) { Object.assign(v, now); changed = true; }
+  }
+  if (changed) voiceChanged(room);
+}
 
 const VOICE_ROOM = /^bf_(c[0-9a-f]{10})$/;
 function voiceChannelOf(room) {
@@ -80,7 +94,7 @@ function voiceChannelOf(room) {
   const ch = m && db.get("SELECT * FROM channels WHERE cid = ? AND type = 'voice'", m[1]);
   return ch || null;
 }
-const voiceUsers = room => [...(voiceIn.get(room) || new Map()).values()].map(v => ({ id: v.id, username: v.username, ...extOf(v), muted: v.muted, deafened: v.deafened, since: v.since }));
+const voiceUsers = room => [...(voiceIn.get(room) || new Map()).values()].map(v => ({ id: v.id, username: v.username, ...extOf(v), muted: v.muted, deafened: v.deafened, camera: !!v.camera, streaming: !!v.streaming, since: v.since }));
 const stateOf = channels => Object.fromEntries(channels.filter(c => c.type === 'voice').map(c => [c.cid, voiceUsers(`bf_${c.cid}`)]));
 const roomWatchers = new Set(); // fn(room): the bridge follows who is in a room
 function voiceChanged(room) {
@@ -90,7 +104,7 @@ function voiceChanged(room) {
   const c = db.get('SELECT * FROM communities WHERE id = ?', ch.community_id);
   gw().emit(c.id, { type: 'chat_voice_state', server: c.sid, channel: ch.cid, users: voiceUsers(room) });
 }
-const voiceJoined = (p, room) => { if (!voiceIn.has(room)) voiceIn.set(room, new Map()); voiceIn.get(room).set(p.userId, { id: p.principal, username: p.username, muted: false, deafened: false, since: Date.now() }); voiceChanged(room); };
+const voiceJoined = (p, room) => { if (!voiceIn.has(room)) voiceIn.set(room, new Map()); voiceIn.get(room).set(p.userId, { id: p.principal, username: p.username, muted: false, deafened: false, ...videoOf(room, p.userId), since: Date.now() }); voiceChanged(room); };
 const voiceLeft = (p, room) => { const m = voiceIn.get(room), v = m?.get(p.userId); if (!m?.delete(p.userId)) return; require('./voice-meter').left(v, room); if (!m.size) voiceIn.delete(room); voiceChanged(room); };
 
 // may this person join this room? (null = yes, otherwise why not)
