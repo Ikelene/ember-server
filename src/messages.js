@@ -468,7 +468,7 @@ async function postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, ap
 async function editSealed(r, me, ctx, enc, plain) {
   const { c, snap } = ctx;
   if (Number(r.user_id) !== Number(me.id) || r.system) throw err('not_allowed', 403);
-  if (!r.enc) return editPlainDm(r, me, ctx, enc, plain);
+  if (!r.enc) return editPlainDm(r, me, ctx, enc);
   const clean = await sealedIn(c, enc, plain);
   db.run('UPDATE messages SET enc = ?, edited_at = ? WHERE id = ?', JSON.stringify(clean), Date.now(), r.id);
   const msg = viewById(r.id, snap);
@@ -478,10 +478,10 @@ async function editSealed(r, me, ctx, enc, plain) {
 }
 
 // an unencrypted DM message edited: as text again (allowed under the same rule as sending one)
-async function editPlainDm(r, me, ctx, enc, plain) {
+async function editPlainDm(r, me, ctx, enc) {
   const { c, snap } = ctx;
   if (enc !== undefined && enc !== null) throw err('not_allowed', 403);
-  if (!plain || typeof ctx.text !== 'string') throw err('invalid_edit', 400);
+  if (typeof ctx.text !== 'string') throw err('invalid_edit', 400);
   await plainDmAllowed(c, ctx.unencrypted);
   assertLength(c, ctx.text);
   const body = normBody(ctx.text);
@@ -732,7 +732,7 @@ function markRead(cid, me, id) {
 }
 
 module.exports = {
-  viaOf, appKind, MSG_MAX, SELECT_MSG, cleanAlias, messageView, viewById, reactionsFor, withReactions, cleanAttachments, postMessage, systemMessage, insertMessage, editMessage, deleteMessage,
+  viaOf, appKind, MSG_MAX, SELECT_MSG, cleanAlias, messageView, viewById, reactionsFor, withReactions, cleanAttachments, postMessage, plainDmAllowed, systemMessage, insertMessage, editMessage, deleteMessage,
   react, reactors, history, search, searchServer, pinMessage, pins, markRead, checkSignature,
   onPost, onEdit, onDelete, postBridged, editBridged, deleteBridged, postWebhook, ctxOf, _sendLimit: sendLimit,
 };

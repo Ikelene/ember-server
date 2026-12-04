@@ -146,11 +146,12 @@ test('the member from the other homeserver reads and writes in the DM through it
   const alWs = await wsClient(baseB).login(al.session); sockets.push(alWs);
   const hi = (await say(bob, cid, 'hi alice')).body.message;
   await alWs.waitFor(f => f.type === 'chat_message' && f.message.id === hi.id);
-  // uploads work as in a server, for files sealed on the device
+  // uploads work as in a server: sealed on the device, or as they are while someone in it has no keys (social-e2ee.test.js: refused once everyone has)
   const form = () => { const f = new FormData(); f.append('file', new Blob([Buffer.from('sealed bytes')], { type: 'application/octet-stream' }), 'file.bin'); return f; };
   const up = await al.a.raw('POST', `/api/v1/media/upload?sid=${one.sid}&cid=${cid}&sealed=1`, form());
   assert.equal(up.status, 200, JSON.stringify(up.body));
-  assert.equal((await al.a.raw('POST', `/api/v1/media/upload?sid=${one.sid}&cid=${cid}`, form())).body.error, 'e2ee_required');
+  assert.equal((await al.a.raw('POST', `/api/v1/media/upload?sid=${one.sid}&cid=${cid}`, form())).body.sealed, undefined);
+  assert.equal((await bea.a.raw('POST', `/api/v1/media/upload?sid=${one.sid}&cid=${cid}`, form())).status, 403);
   // someone who is not in it gets nothing
   assert.equal((await bea.a.get(`/api/v1/channels/${cid}/messages`)).status, 403);
   assert.equal((await say(bea, cid, 'let me in')).status, 403);

@@ -587,7 +587,7 @@ test('unencrypted DM messages: let in while someone has no keys, unless the home
   await nokey.a.patch('/api/v1/settings', { dm_from: 'anyone' });
   let r = await bob.a.post('/api/v2/social/dms', { members: ['nokey'] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  const cid = r.body.dm.channel;
+  const first = r.body.dm, cid = first.channel;
   r = await post(bob, cid, { message: 'hi, no keys yet?' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.message.body, 'hi, no keys yet?');
@@ -606,6 +606,28 @@ test('unencrypted DM messages: let in while someone has no keys, unless the home
   const edit = b => bob.a.patch(`/api/v1/messages/${r.body.message.id}`, b);
   assert.equal((await edit({ message: 'changed' })).body.error, 'e2ee_required');
   assert.equal((await edit({ message: 'changed', unencrypted: true })).body.message?.body, 'changed');
+  // files: the same rule, and they go in `attachments`
+  const form = () => { const f = new FormData(); f.append('file', new Blob([Buffer.from('just some words')], { type: 'text/plain' }), 'notes.txt'); return f; };
+  const up = (dm, q = '') => bob.a.raw('POST', `/api/v1/media/upload?sid=${dm.sid}&cid=${dm.channel}${q}`, form());
+  let f = await up(both.body.dm);
+  assert.deepEqual([f.status, f.body.error], [400, 'e2ee_required']);
+  f = await up(both.body.dm, '&unencrypted=1');
+  assert.deepEqual([f.status, f.body.name, f.body.sealed], [200, 'notes.txt', undefined], JSON.stringify(f.body));
+  const withFile = await post(bob, bcid, { message: 'look', attachments: [{ url: f.body.url }], unencrypted: true });
+  assert.equal(withFile.body.message?.attachments?.[0]?.name, 'notes.txt', JSON.stringify(withFile.body));
+  // its text can go, the file stays
+  const bare = await bob.a.patch(`/api/v1/messages/${withFile.body.message.id}`, { message: '', unencrypted: true });
+  assert.deepEqual([bare.body.message?.body, bare.body.message?.attachments?.length], ['', 1], JSON.stringify(bare.body));
+  assert.equal((await edit({ message: '', unencrypted: true })).body.error, 'empty_message');
+  f = await up({ sid: first.sid, channel: cid });
+  assert.equal(f.status, 200, JSON.stringify(f.body));
+  // in pieces: what was chosen at the start still counts at the end
+  const start = await bob.a.post(`/api/v1/media/upload/chunked?sid=${both.body.dm.sid}&cid=${bcid}&unencrypted=1`, { size: 5, filename: 'a.txt' });
+  assert.equal(start.status, 200, JSON.stringify(start.body));
+  const at = `${baseB}/api/v1/media/upload/chunked/${start.body.upload_id}`;
+  assert.equal((await fetch(`${at}?offset=0`, { method: 'PUT', headers: { Authorization: `Bearer ${bob.session}`, 'Content-Type': 'application/octet-stream' }, body: 'hello' })).status, 200);
+  const end = await bob.a.post(`/api/v1/media/upload/chunked/${start.body.upload_id}/complete`, {});
+  assert.deepEqual([end.status, end.body.name], [200, 'a.txt'], JSON.stringify(end.body));
   // the homeserver forces encryption: nothing unencrypted gets in
   const config = require('../src/config');
   config.update({ dms: { require_encryption: true } });
@@ -613,5 +635,7 @@ test('unencrypted DM messages: let in while someone has no keys, unless the home
   assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', true]);
   r = await post(bob, bcid, { message: 'and now?', unencrypted: true });
   assert.deepEqual([r.status, r.body.error, r.body.forced], [400, 'e2ee_required', true]);
+  f = await up(both.body.dm, '&unencrypted=1');
+  assert.deepEqual([f.status, f.body.error, f.body.forced], [400, 'e2ee_required', true]);
   config.update({ dms: { require_encryption: false } });
 });

@@ -13,7 +13,7 @@ const CHUNK = 32 * 1024 * 1024;
 const IDLE_MS = 60 * 60 * 1000;
 const MAX_OPEN_PER_USER = 3;
 const dir = () => path.join(config.dir(), 'tmp-uploads');
-const open = new Map(); // id -> { id, userId, sid, cid, sealed, size, received, filename, expiresInDays, maxMb, file, touched, busy }
+const open = new Map(); // id -> { id, userId, sid, cid, sealed, unencrypted, size, received, filename, expiresInDays, maxMb, file, touched, busy }
 
 function sweep() {
   const t = Date.now();
@@ -39,7 +39,7 @@ function begin(user, ctx, q, body) {
   const file = path.join(dir(), `${id}.part`);
   fs.writeFileSync(file, '');
   const filename = String(body?.filename || 'attachment').slice(0, 255);
-  open.set(id, { id, userId: user.id, sid: String(q.sid || ''), cid: q.cid ? String(q.cid) : null, sealed: q.sealed === '1', size, received: 0, filename,
+  open.set(id, { id, userId: user.id, sid: String(q.sid || ''), cid: q.cid ? String(q.cid) : null, sealed: q.sealed === '1', unencrypted: q.unencrypted === '1', size, received: 0, filename,
     expiresInDays: body?.expires_in_days ?? null, maxMb: ctx.maxMb, file, touched: Date.now(), busy: false });
   return { upload_id: id, chunk_size: CHUNK };
 }
