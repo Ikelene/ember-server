@@ -365,7 +365,8 @@ async function actMessage(id, user, body) {
 // ---------------------------------------------------------------- messages a plugin sends
 const ZW = '​';
 // nothing in it pings anyone
-const quiet = (t, n = 4000) => String(t ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '').slice(0, n).replace(/<@&/g, `<${ZW}@&`).replace(/@/g, `@${ZW}`);
+const quiet = (t, n = 4000) => String(t ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '').slice(0, n).replace(/<@&/g, `<${ZW}@&`).replace(/@/g, `@${ZW}`)
+  .replace(/\\([\\*_~|`[\]>#])/g, (_, c) => (c === '\\' ? c : c === '`' ? '\u02cb' : ZW + c + ZW)); // (clients have no escapes: an invisible space keeps \* from being markdown)
 const picture = v => (/^https:\/\/\S{1,500}$/.test(String(v || '')) ? String(v) : null);
 // a Minecraft skin as a picture becomes its head, made and kept here
 const avatarOf = async v => { const S = require('./skins'); return S.hashOf(v) ? S.headFor(v).catch(() => null) : picture(v); };

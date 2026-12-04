@@ -2052,7 +2052,7 @@ Names from [Lucide](https://lucide.dev): `alert-triangle`, `arrow-down`, `arrow-
 
 In a channel whose view is `mode: "chat"` (else `not_a_chat`):
 
-- `message.send { channel, author: { name, avatar?, color?, badges? }, text, reply_to?, style?, icon?, tone?, ui? }` → `ok { id, channel }`. As anyone: the name, picture, name colour and up to 5 badges are the plugin's. `text` is ordinary message text (markdown works), and nothing in it pings. `style: "event"` is one quiet line with an `icon` instead of a message ("Steve joined the game"). `ui` is up to 40 parts under it, without `only`. An `avatar` at `https://textures.minecraft.net/texture/…` becomes the head of that Minecraft skin.
+- `message.send { channel, author: { name, avatar?, color?, badges? }, text, reply_to?, style?, icon?, tone?, ui? }` → `ok { id, channel }`. As anyone: the name, picture, name colour and up to 5 badges are the plugin's. `text` is ordinary message text (markdown works; a backslash before one of ``* _ ~ | ` [ ] > # \`` keeps that character as it is, good for names), and nothing in it pings. `style: "event"` is one quiet line with an `icon` instead of a message ("Steve joined the game"). `ui` is up to 40 parts under it, without `only`. An `avatar` at `https://textures.minecraft.net/texture/…` becomes the head of that Minecraft skin.
 - `message.edit { id, text?, style?, icon?, tone?, color?, badges?, ui? }`: what isn't there stays, `null` takes it away. Only `text` marks it as edited. `message.delete { id }`. Only its own messages.
 
 40 sends and edits per 10 s per plugin.

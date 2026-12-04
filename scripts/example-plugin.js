@@ -56,7 +56,7 @@ class EmberPlugin extends EventEmitter {
         this.emit('closed', { code: ev.code, reason: ev.reason });
         reject(Object.assign(new Error(`closed ${ev.code} ${ev.reason}`), { code: ev.code }));
         // 4003 bad key, 4004 banned, 4006 replaced, 4007 version, 4009 bad app: trying again changes nothing
-        if (this.o.reconnect && !this.stopped && ![4003, 4004, 4006, 4007, 4009].includes(ev.code)) { setTimeout(() => this.connect().catch(() => {}), this.wait).unref?.(); this.wait = Math.min(this.wait * 2, 60000); }
+        if (this.o.reconnect && !this.stopped && ![4003, 4004, 4006, 4007, 4009].includes(ev.code)) { setTimeout(() => { if (!this.stopped) this.connect().catch(() => {}); }, this.wait); this.wait = Math.min(this.wait * 2, 60000); }
       };
     });
   }

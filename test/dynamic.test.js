@@ -136,6 +136,8 @@ test('the same channel turns into a chat for everyone at once', async () => {
   assert.equal(m.author.bridge, 'demo'); assert.equal(m.author.pfp, 'https://example.net/a.png');
   assert.deepEqual(m.app.badges, [{ text: 'VIP', color: '#ffaa00' }, { text: 'survival' }]);
   assert.equal(m.app.color, '#ffaa00');
+  const esc = await p.say(ch.cid, { author: { name: 'x' }, text: '**a\\_b\\\\**' });
+  assert.equal((await wb.waitFor(f => f.type === 'chat_message' && f.message.id === esc.id)).message.body, '**a\u200b_\u200bb\\**');
   // a button on it
   p.onAction = async a => { await p.editMessage(a.message, { ui: [{ type: 'badge', text: 'Liked' }] }); return {}; };
   assert.equal((await bob.a.post(`/api/v1/dynamic/messages/${m.id}/action`, { id: 'like' })).status, 200);
