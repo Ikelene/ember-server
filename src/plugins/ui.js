@@ -10,11 +10,13 @@ const TONES = ['neutral', 'accent', 'success', 'warning', 'danger'];
 const STYLES = ['primary', 'secondary', 'danger', 'link'];
 const GAPS = ['none', 'small', 'medium', 'large'];
 // names clients know how to draw (lucide's names). A client that lacks one leaves it out.
-const ICONS = new Set(['alert-triangle', 'arrow-down', 'arrow-left', 'arrow-right', 'arrow-up', 'award', 'bar-chart', 'bell', 'book-open', 'bookmark', 'bot', 'box', 'bug', 'calendar', 'camera', 'check', 'chevron-right', 'circle', 'clock', 'cloud',
-  'code', 'coffee', 'coins', 'copy', 'cpu', 'credit-card', 'crown', 'database', 'download', 'external-link', 'eye', 'file', 'flag', 'flame', 'folder', 'gamepad-2', 'gift', 'git-branch', 'globe', 'hammer', 'hard-drive', 'hash', 'headphones', 'heart',
-  'help-circle', 'home', 'image', 'info', 'key', 'layers', 'lightbulb', 'link', 'list', 'lock', 'log-in', 'log-out', 'mail', 'map', 'map-pin', 'megaphone', 'message-circle', 'mic', 'minus', 'monitor', 'moon', 'music', 'network', 'package', 'palette',
-  'pause', 'pencil', 'phone', 'pickaxe', 'pin', 'play', 'plug', 'plus', 'power', 'puzzle', 'radio', 'refresh-cw', 'rocket', 'save', 'scroll-text', 'search', 'send', 'server', 'settings', 'shield', 'shopping-cart', 'shuffle', 'skull', 'sparkles', 'square',
-  'star', 'stop-circle', 'sun', 'sword', 'swords', 'tag', 'terminal', 'thermometer', 'thumbs-down', 'thumbs-up', 'ticket', 'timer', 'trash-2', 'trophy', 'tv', 'unlink', 'upload', 'user', 'user-plus', 'users', 'video', 'volume-2', 'wifi', 'wrench', 'x', 'zap']);
+const ICONS = new Set([
+  'alert-triangle', 'arrow-down', 'arrow-left', 'arrow-right', 'arrow-up', 'award', 'bar-chart', 'bell', 'book-open', 'bookmark', 'bot', 'box', 'bug', 'calendar', 'camera', 'check', 'chevron-right', 'circle', 'clock', 'cloud', 'code',
+  'coffee', 'coins', 'copy', 'cpu', 'credit-card', 'crown', 'database', 'disc', 'download', 'external-link', 'eye', 'fast-forward', 'file', 'flag', 'flame', 'folder', 'gamepad-2', 'gift', 'git-branch', 'globe', 'hammer', 'hard-drive',
+  'hash', 'headphones', 'heart', 'help-circle', 'home', 'image', 'info', 'key', 'layers', 'lightbulb', 'link', 'list', 'list-music', 'lock', 'log-in', 'log-out', 'mail', 'map', 'map-pin', 'megaphone', 'message-circle', 'mic',
+  'mic-off', 'minus', 'monitor', 'moon', 'music', 'network', 'package', 'palette', 'pause', 'pencil', 'phone', 'pickaxe', 'pin', 'play', 'plug', 'plus', 'power', 'puzzle', 'radio', 'refresh-cw', 'repeat', 'rewind', 'rocket', 'save',
+  'scroll-text', 'search', 'send', 'server', 'settings', 'shield', 'shopping-cart', 'shuffle', 'skip-back', 'skip-forward', 'skull', 'sparkles', 'square', 'star', 'stop-circle', 'sun', 'sword', 'swords', 'tag', 'terminal',
+  'thermometer', 'thumbs-down', 'thumbs-up', 'ticket', 'timer', 'trash-2', 'trophy', 'tv', 'unlink', 'upload', 'user', 'user-plus', 'users', 'video', 'volume-1', 'volume-2', 'volume-x', 'wifi', 'wrench', 'x', 'zap']);
 const ID = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
 const HEX = /^#[0-9a-f]{6}$/i;
 const CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
