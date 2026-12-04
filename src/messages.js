@@ -392,9 +392,10 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   if (!force && !snap.canPost(ch, me.id)) throw err(ch.locked && ch.type !== 'voice' ? 'channel_locked' : 'no_send_permission', 403);
   const here = snap.chPerms(ch, me.id); // (what this member may do in this channel: overwrites included)
   if (atts.length && !force && !(here & P.ATTACH)) throw err('no_attach_permission', 403);
-  if (!force && !(here & P.USE_EXTERNAL_EMOJIS) && externalEmojis(body, c).length) throw err('no_external_emojis', 403, { emojis: externalEmojis(body, c) });
+  const said = POLLS().spoken(body, poll), foreign = force || (here & P.USE_EXTERNAL_EMOJIS) ? [] : externalEmojis(said, c);
+  if (foreign.length) throw err('no_external_emojis', 403, { emojis: foreign });
   assertLength(c, text);
-  mod().beforePost(ctx, me, POLLS().spoken(body, poll)); // timeouts, AutoMod's blocked words and spam limits
+  mod().beforePost(ctx, me, said); // timeouts, AutoMod's blocked words and spam limits
   if (!sendLimit.hit(me.id)) throw err('rate_limited', 429);
   if (me.kind === 'remote') require('./federation/limits').hit(me.domain, 'messages'); // and per homeserver (PROTOCOL §4b)
   let reply = null;

@@ -13,6 +13,7 @@ const MIN = 60000, SHORTEST = 5, LONGEST = 31 * 24 * 60; // minutes
 const voteLimit = limiter(20, 10000);
 const VOTERS_MAX = 1000;
 const json = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
+const seen = s => s.replace(/<a?:[\w~]{1,32}:[A-Za-z0-9_-]{1,40}>/g, '*').length; // a custom emoji counts as one character
 const bad = message => err('invalid_poll', 400, { message });
 const line = v => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -22,7 +23,7 @@ function clean(raw) {
   if (typeof raw !== 'object' || !Array.isArray(raw.answers)) throw bad('poll.answers must be a list');
   const answers = raw.answers.map(a => line(a && typeof a === 'object' ? a.text : a));
   if (answers.length < 2 || answers.length > MAX.answers) throw bad(`a poll has 2 to ${MAX.answers} answers`);
-  if (answers.some(a => !a || a.length > MAX.answer)) throw bad(`an answer has 1 to ${MAX.answer} characters`);
+  if (answers.some(a => !a || seen(a) > MAX.answer || a.length > 400)) throw bad(`an answer has 1 to ${MAX.answer} characters`);
   if (new Set(answers.map(a => a.toLowerCase())).size !== answers.length) throw bad('two answers are the same');
   const mins = raw.duration === undefined ? 24 * 60 : raw.duration === null ? null : Math.round(Number(raw.duration));
   if (mins !== null && !(mins >= SHORTEST && mins <= LONGEST)) throw bad(`poll.duration is ${SHORTEST} to ${LONGEST} minutes, or null`);

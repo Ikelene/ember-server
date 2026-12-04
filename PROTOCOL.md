@@ -1297,7 +1297,7 @@ POST /api/v1/channels/:cid/messages
 { message: "What do we eat?", poll: { answers: ["Pizza", "Soup"], multiple: false, anonymous: false, duration: 1440 } }
 ```
 
-2 to 10 different answers of up to 80 characters, a question of 1 to 300. `duration` is in minutes, 5 to 44640 (31 days), a day when it isn't given; `null` = until someone ends it. Anything else is `400 invalid_poll { message }`. AutoMod reads the answers too. A signature (§8) covers the question, not the answers.
+2 to 10 different answers of up to 80 characters (a custom emoji is one), a question of 1 to 300. `duration` is in minutes, 5 to 44640 (31 days), a day when it isn't given; `null` = until someone ends it. Anything else is `400 invalid_poll { message }`. AutoMod reads the answers too. A signature (§8) covers the question, not the answers.
 
 In the message object:
 
