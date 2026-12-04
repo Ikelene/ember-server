@@ -474,7 +474,7 @@ All under `<s2s_url>`; all `POST` unless marked.
 | `dm_activity` | `{ dm, to, last_message_id, count?, mention?, sender?, name?, e2ee? }`, see 4c.4 | `{ ok: true }`. `410 pointer_gone`, `403 dm_host_mismatch` |
 | `GET profile/<id>` | - | the profile, see 4c.5. `404 user_not_found` |
 | `GET keys/<id>` | - | the account's key document (`{ id, keys: [] }` when it has none), see 4c.6. `404 user_not_found` |
-| `presence` | `{ from, status }` (`online`, `idle`, `dnd`, `offline`) | `{ ok: true }`. Optional: sent when an account connects or leaves, to the homeservers its friends are on; the receiver tells `from`'s friends' connected clients and keeps the last status in memory (friends lists and profiles show it) |
+| `presence` | `{ from, status }` (`online`, `idle`, `dnd`, `blue`, `offline`; `blue` is online with a blue dot, nothing else) | `{ ok: true }`. Optional: sent when an account connects or leaves, to the homeservers its friends are on; the receiver tells `from`'s friends' connected clients and keeps the last status in memory (friends lists and profiles show it) |
 
 `<id>` in a path is the URL-encoded stable id.
 
@@ -554,7 +554,7 @@ Gateway, to the account's own connections on whichever homeserver sent it: `{ ty
 ```jsonc
 { "id": "l:5@a.example", "handle": "alice@a.example", "display_name": "Alice", "avatar_url": "https://a.example/uploads/..." | null,
   "bio": "..." | null, "pronouns": "..." | null, "banner_url": null, "color": "#aabbcc" | null,
-  "presence": { "status": "online" | "idle" | "dnd" | "offline", "activity": "..." },   // activity is optional
+  "presence": { "status": "online" | "idle" | "dnd" | "blue" | "offline", "activity": "..." },   // activity is optional
   "updated_at": 1764200000000,
   "fields": { "cc.example.favourite": "blue" } }   // custom fields, 4c.9. Optional
 ```

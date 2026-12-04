@@ -118,7 +118,7 @@ async function find(raw) {
 }
 
 // ---------- profiles ----------
-const PRESENCE = ['online', 'idle', 'dnd', 'offline'];
+const PRESENCE = ['online', 'idle', 'dnd', 'blue', 'offline'];
 // a local account's profile. showPresence: whether the asker may see if they are connected (friends only)
 function localProfile(u, showPresence) {
   const p = AP().get(u).profile;

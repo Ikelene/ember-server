@@ -133,7 +133,7 @@ function unblock(me, rawId) {
 }
 
 // ---------- presence between friends ----------
-const PRESENCE = ['online', 'idle', 'dnd', 'offline'];
+const PRESENCE = ['online', 'idle', 'dnd', 'blue', 'offline'];
 // one of our accounts connected or left: its friends here hear it, and so do the homeservers its other friends are on
 function presenceChanged(u, online) {
   if (!require('../auth').hostedHere(u)) return;
