@@ -2263,7 +2263,7 @@ X-Ember-Homeserver: <this homeserver's domain>
 
 ## 21. originChats
 
-People of [originChats](https://originchats.com) can join the servers here from originChats' own app, with their Rotur account. The homeserver speaks originChats' WebSocket protocol itself (`src/originchats/`), so to that app every server here is an originChats server. `docs/ORIGINCHATS.md` is the page for people who work on originChats: packets, reasons and what isn't supported. This section is what operators and Ember clients need.
+People of [originChats](https://originchats.com) can join the servers here from originChats' own app, with their Rotur account. The homeserver speaks originChats' WebSocket protocol itself (`src/originchats/`), so to that app every server here is an originChats server. This section is what operators and Ember clients need.
 
 **Switch.** Homeserver setting `originchats: { enabled, host }` (`PATCH /api/v1/instance/settings`, off by default; errors `invalid_originchats`, `invalid_originchats_host`). Only with `accounts_mode: "local"`. `GET` adds `host_env: true` when `EMBER_ORIGINCHATS_HOST` sets the host. While it is on, Rotur accounts are let in here even without the `rotur` login method (§4a), unless a `blocklist` names `rotur.dev`; a server's own rule about accounts from elsewhere (`join.remote_accounts`) decides for that server. Switching it off, or a rule that now says no, ends the connections.
 
