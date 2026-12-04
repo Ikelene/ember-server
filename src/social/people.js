@@ -146,7 +146,7 @@ function cleanProfile(o, id) {
 const remotePresence = new Map();
 const notePresence = (id, status) => { if (remotePresence.size > 100000) remotePresence.clear(); remotePresence.set(id, { status, at: now() }); };
 const withPresence = (p, at) => { const r = remotePresence.get(p.id); return r && r.at >= (at || 0) ? { ...p, presence: { ...(p.presence || {}), status: r.status } } : p; };
-// a rotur account has no homeserver to ask: what rotur shows everyone (only of someone who signed in here)
+// a Rotur account has no homeserver to ask: what rotur shows everyone (only of someone who signed in here)
 async function roturProfile(id) {
   const u = auth.userByPrincipal(id);
   if (!u) throw err('user_not_found', 404);

@@ -1,6 +1,6 @@
 'use strict';
-// Signing in with a rotur account (src/rotur.js, PROTOCOL §4a "rotur") against a stand-in for rotur: the two pages, the script
-// of the second one, the check with rotur, who the person is here, and everything that can keep them out.
+// Signing in with a Rotur account (src/rotur.js, PROTOCOL §4a "rotur") against a stand-in for rotur: the two pages, the script
+// of the second one, the check with Rotur, who the person is here, and everything that can keep them out.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -103,7 +103,7 @@ async function signIn(o) {
   return { ...t, r, tok };
 }
 const accounts = patch => owner.patch('/api/v2/homeserver/accounts', patch);
-const PW = { id: 'password', kind: 'password', name: 'Password', enabled: true }, RT = { id: 'rotur', kind: 'rotur', name: 'rotur', enabled: true };
+const PW = { id: 'password', kind: 'password', name: 'Password', enabled: true }, RT = { id: 'rotur', kind: 'rotur', name: 'Rotur', enabled: true };
 
 test('setup: rotur is a sign-in method an admin adds, with nothing to fill in', async () => {
   rt = await standIn();
@@ -115,13 +115,13 @@ test('setup: rotur is a sign-in method an admin adds, with nothing to fill in', 
   owner = api(base, reg.body.session);
   assert.equal((await owner.post('/api/v1/instance/claim', { code: inst.setup.current() })).status, 200);
   assert.equal((await browser().get('/login/start/rotur?' + authz().qs)).status, 400); // not added yet
-  assert.equal((await accounts({ login_methods: [RT] })).body.error, 'no_login_method'); // never the only one: the owner has no rotur account here
+  assert.equal((await accounts({ login_methods: [RT] })).body.error, 'no_login_method'); // never the only one: the owner has no Rotur account here
   const r = await accounts({ login_methods: [PW, RT] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.login_methods[1], RT);
   assert.equal((await accounts({ login_methods: [PW, RT, { ...RT, id: 'two' }] })).status, 400);
   assert.ok((await api(base).get('/.well-known/ember')).body.login.methods.some(m => m.kind === 'rotur'));
-  assert.match((await browser().get('/login?' + authz().qs)).text, /Continue with rotur/);
+  assert.match((await browser().get('/login?' + authz().qs)).text, /Continue with Rotur/);
 });
 
 test('signing in: a remote account of rotur.dev, the token stays in the browser and is ended', async () => {
@@ -188,7 +188,7 @@ test('in a server: joins without a wait, reads and writes, no friends or DMs, an
   assert.ok(fr.status >= 400, JSON.stringify(fr.body));
 });
 
-test('what keeps a rotur account out: the method off, rotur.dev blocked, a deny entry, a ban', async () => {
+test('what keeps a Rotur account out: the method off, rotur.dev blocked, a deny entry, a ban', async () => {
   const ok = async t => (await api(base, t).get('/api/v1/me')).status;
   const t = (await signIn()).tok.body;
   assert.equal(await ok(t.access_token), 200);

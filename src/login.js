@@ -263,7 +263,7 @@ async function callback(req, res) {
 function logins(u) {
   const links = db.all('SELECT * FROM login_links WHERE user_id = ?', u.id);
   return {
-    logins: config.get().accounts.login_methods.filter(m => m.kind !== 'rotur').map(m => { // (a rotur account is an account of its own)
+    logins: config.get().accounts.login_methods.filter(m => m.kind !== 'rotur').map(m => { // (a Rotur account is an account of its own)
       const l = links.find(x => x.method_id === m.id);
       const linked = m.kind === 'password' ? !!u.password_hash : (m.kind === 'nookara' && u.kind === KIND_NOOKARA) || !!l;
       return { id: m.id, kind: m.kind, name: m.name, enabled: m.enabled, linked, ...(l ? { email: l.email, created_at: l.created_at } : {}) };

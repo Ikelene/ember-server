@@ -57,7 +57,7 @@ function sanitizeMethod(m, { loose, allowHttp }) {
   const id = typeof m.id === 'string' ? m.id.trim().toLowerCase() : '';
   if (!ID.test(id)) bad('invalid_login_methods', { field: 'id' });
   const name = typeof m.name === 'string' ? m.name.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
-  const out = { id, kind: m.kind, name: name || { password: 'Password', nookara: 'Nookara', rotur: 'rotur', oidc: 'Single sign-on', oauth2: 'Single sign-on' }[m.kind], enabled: m.enabled !== false };
+  const out = { id, kind: m.kind, name: name || { password: 'Password', nookara: 'Nookara', rotur: 'Rotur', oidc: 'Single sign-on', oauth2: 'Single sign-on' }[m.kind], enabled: m.enabled !== false };
   if (m.kind === 'password' || m.kind === 'rotur') return out; // (rotur needs nothing registered: rotur.js)
   if (m.client_secret === null && !loose) out.client_secret = null; // a settings PATCH: forget the stored secret (merge)
   for (const k of ['client_id', 'client_secret']) if (m[k] !== undefined && m[k] !== null) { if (typeof m[k] === 'string' && m[k].length <= 500) out[k] = m[k].trim(); else bad('invalid_login_methods', { method: id, field: k }); }

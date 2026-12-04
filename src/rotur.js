@@ -1,5 +1,5 @@
 'use strict';
-// Signing in with a rotur account (rotur.dev, the accounts of originChats; PROTOCOL §4a "rotur"). Rotur is no Ember homeserver:
+// Signing in with a Rotur account (rotur.dev, the accounts of originChats; PROTOCOL §4a "rotur"). Rotur is no Ember homeserver:
 // instead of signing a token (§4b) it vouches for its account with a validator, a proof for one key that anyone may check.
 //   1. /login/start/<id> sends the browser to rotur.dev/auth, which asks the person and comes back with a rotur token in the
 //      address fragment. A fragment is never sent, so this server never sees that token
@@ -19,7 +19,7 @@ let SITE = 'https://rotur.dev', API = 'https://api.rotur.dev/v3'; // (tests: the
 
 const is = domain => domain === DOMAIN;
 const method = () => config.get().accounts.login_methods.find(m => m.kind === 'rotur' && m.enabled) || null;
-// rotur accounts come in through the login method and nothing else: while it is on, whatever remote_accounts says about Ember
+// Rotur accounts come in through the login method and nothing else: while it is on, whatever remote_accounts says about Ember
 // homeservers, unless its list blocks rotur.dev by name
 function allowed() {
   const r = config.get().accounts.remote_accounts;
@@ -66,7 +66,7 @@ const NOSCRIPT = '<noscript><p class="msg bad">This way to sign in needs JavaScr
 function startPage(state, back) {
   const u = new URL('/auth', SITE);
   for (const [k, v] of Object.entries({ return_to: back, requires: 'validators:generate', state, response_mode: 'fragment' })) u.searchParams.set(k, v);
-  return { csp: csp(null), html: withScript(page.messagePage({ title: 'Going to rotur', text: 'You sign in on rotur.dev and come straight back.' }), `<a class="btn primary" id="rotur-go" href="${page.esc(u.href)}">Continue</a>${NOSCRIPT}`) };
+  return { csp: csp(null), html: withScript(page.messagePage({ title: 'Going to Rotur', text: 'You sign in on rotur.dev and come straight back.' }), `<a class="btn primary" id="rotur-go" href="${page.esc(u.href)}">Continue</a>${NOSCRIPT}`) };
 }
 // step 2: back with the token. formTo: the client the sign-in ends at
 function backPage({ id, state, csrf, formTo }) {
