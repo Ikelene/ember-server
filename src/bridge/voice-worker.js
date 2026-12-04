@@ -156,7 +156,7 @@ class EmberPeer extends EventEmitter {
       if (!this.active || gen !== this.gen) return;
       log(`${this.tag} subscribe failed: ${e.message}`);
       if (e.frame?.error === 'realtime_upstream' && this.pc?.connectionState !== 'connected') return this.rejoinSoon('receive session expired');
-      if (this.subRetries++ < 5) setTimeout(() => { if (this.active && gen === this.gen) this.queueSubscribe(this.lastPeople); }, 1000);
+      setTimeout(() => { if (this.active && gen === this.gen) this.queueSubscribe(this.lastPeople); }, this.subRetries++ < 5 ? 1000 : 5000);
     });
     return this.serial;
   }
@@ -165,7 +165,7 @@ class EmberPeer extends EventEmitter {
     if (!live()) return;
     const uniq = new Map();
     // everyone with an account here (bridged people have a platform: never send them back where they came from)
-    for (const p of people || []) if (!p.platform) for (const t of p.tracks || []) if (t.trackName === 'audio') uniq.set(`${p.userId}:${t.sessionId || ''}`, { userId: p.userId, username: p.username, trackName: 'audio' });
+    for (const p of people || []) if (!p.platform) for (const t of p.tracks || []) if (t.trackName === 'audio') uniq.set(`${p.userId}:${p.call || t.sessionId || ''}`, { userId: p.userId, username: p.username, trackName: 'audio' });
     const sources = [...uniq.values()], sig = [...uniq.keys()].sort().join('|');
     if (sig === this.appliedSig) return;
     const out = await this.sig.request('chat_rtc_subscribe', { room: this.room, sources });
@@ -184,6 +184,7 @@ class EmberPeer extends EventEmitter {
       if (e.frame && pc.connectionState !== 'connected') { this.rejoinSoon(`receive session failed (${e.message})`); return; }
       throw e;
     }
+    if (out.rejected?.length) throw new Error('realtime_track_rejected'); // (some of them: ask again, see queueSubscribe)
     this.appliedSig = sig;
     if (pc.connectionState !== 'connected') setTimeout(() => { if (this.active && this.pc === pc && pc.connectionState !== 'connected') this.rejoinSoon('receive stuck'); }, 5000);
   }

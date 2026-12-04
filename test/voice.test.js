@@ -189,3 +189,49 @@ test('channel permissions in a call (PROTOCOL §6.5): a track must be what its m
   assert.ok(!voice.voiceIn.get(room)?.has(Number(erin.user.id.slice(2))));
   we.close();
 });
+
+test('a newcomer whose microphone sent nothing yet: refused tracks are reported and asked for again, the newest connection wins', async () => {
+  const reg = async u => { const r = await api(inst.url).post('/api/v1/auth/register', { username: u, password: 'password123' }); return { ...r.body, a: api(inst.url, r.body.session) }; };
+  const olga = await reg('olga'), pete = await reg('pete'), quinn = await reg('quinn');
+  const oa = api(inst.url, (await api(inst.url).post('/api/v1/auth/login', { username: 'alice', password: 'password123' })).body.session);
+  const sid = (await oa.get('/api/v1/servers')).body.servers[0].sid, vc = (await oa.get(`/api/v1/servers/${sid}`)).body.channels.find(c => c.type === 'voice').cid, room = 'bf_' + vc;
+  await oa.patch(`/api/v1/channels/${vc}`, { config: { user_limit: 0 } });
+  for (const x of [olga, pete, quinn]) await x.a.post(`/api/v1/servers/${sid}/join`);
+  const enter = async (who, tag) => {
+    const w = await wsClient(inst.url).login(who.session);
+    w.send({ type: 'chat_rtc_join', nonce: 'j' + tag, room }); await w.waitFor(f => f.type === 'chat_rtc_joined');
+    w.send({ type: 'chat_rtc_publish', nonce: 'p' + tag, room, sessionDescription: { type: 'offer', sdp: SDP }, tracks: [{ mid: '0', trackName: 'audio' }] }); await w.waitFor(f => f.type === 'chat_rtc_published');
+    w.send({ type: 'chat_rtc_connected', room });
+    return w;
+  };
+  const wo = await enter(olga, 'o'), wp = await enter(pete, 'p');
+  const session = who => [...voice.rtcRooms.get(room).values()].filter(p => p.principal === who.user.id).at(-1).publish;
+  const silent = new Set([session(pete)]), asked = [];
+  voice.setFetch(async (url, init) => {
+    const r = await stub(url, init), b = init.body ? JSON.parse(init.body) : {};
+    if (!/tracks\/new$/.test(url) || b.sessionDescription) return r;
+    const j = await r.json(); asked.push(b.tracks.map(t => t.sessionId));
+    return { ...r, json: async () => ({ ...j, tracks: j.tracks.map(t => (silent.has(t.sessionId) ? { sessionId: t.sessionId, trackName: t.trackName, errorCode: 'empty_track_error' } : t)) }) };
+  });
+  try {
+    const sub = (nonce, ...who) => { wo.send({ type: 'chat_rtc_subscribe', nonce, room, sources: who.map(x => ({ userId: x.user.id, trackName: 'audio' })) }); return wo.waitFor(f => f.nonce === nonce); };
+    assert.equal((await sub('s1', pete)).error, 'realtime_track_rejected');
+    const wq = await enter(quinn, 'q');
+    const some = await sub('s2', pete, quinn);
+    assert.deepEqual([some.tracks.map(t => t.userId), some.rejected], [[quinn.user.id], [{ userId: pete.user.id, trackName: 'audio' }]]);
+    silent.clear();
+    const rest = await sub('s3', pete, quinn);
+    assert.deepEqual([rest.tracks.map(t => t.userId), rest.rejected], [[pete.user.id], []]);
+    assert.equal((await sub('s4', pete, quinn)).type, 'chat_rtc_ready');
+    // pete again, while his old connection is still there: the new one is what people hear, and `call` says it changed
+    const before = wo.frames.filter(f => f.type === 'chat_rtc_room').at(-1).people.find(p => p.userId === pete.user.id).call;
+    const wp2 = await enter(pete, 'p2');
+    const now = await wo.waitFor(f => f.type === 'chat_rtc_room' && f.people.filter(p => p.userId === pete.user.id).length === 2);
+    assert.equal(new Set(now.people.filter(p => p.userId === pete.user.id).map(p => p.call)).size, 2);
+    assert.ok(before);
+    await sub('s5', pete, quinn);
+    assert.deepEqual(asked.at(-1), [session(pete)]);
+    [wq, wp2].forEach(w => { w.send({ type: 'chat_rtc_leave' }); w.close(); });
+  } finally { voice.setFetch(stub); }
+  [wo, wp].forEach(w => { w.send({ type: 'chat_rtc_leave' }); w.close(); });
+});

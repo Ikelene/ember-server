@@ -69,7 +69,7 @@ const rtcPublic = room => {
   return live.map(p => {
     const seen = new Map(); // everyone subscribed to this person's screen track (one entry per account)
     for (const q of live) if (q !== p && q.userId !== p.userId && (q.subscriptions || []).some(x => x.sessionId === p.publish && x.trackName === 'screen')) seen.set(q.userId, { userId: q.principal, username: q.username });
-    return { userId: p.principal, username: p.username, ...extOf(p), tracks: p.tracks, watchers: [...seen.values()] };
+    return { userId: p.principal, username: p.username, call: p.call, ...extOf(p), tracks: p.tracks, watchers: [...seen.values()] };
   });
 };
 const rtcBroadcast = room => { const payload = { type: 'chat_rtc_room', room, people: rtcPublic(room) }; for (const p of rtcOf(room).values()) gw().send(p.sock, payload); };
@@ -112,6 +112,7 @@ function voiceDenied(me, room) {
 // account can take it over with chat_rtc_resume + the token it got in chat_rtc_joined. Nobody else sees a leave/join.
 let RESUME_GRACE_MS = 30 * 1000;
 const newResumeToken = () => crypto.randomBytes(18).toString('base64url');
+const newCallId = () => crypto.randomBytes(6).toString('base64url'); // one connection to a call: somebody who left and came back has another
 function park(sock) {
   const p = rtcBySocket.get(sock);
   if (!p) return;
@@ -224,7 +225,7 @@ async function handle(sock, me, msg, reply) {
         throw err('not_a_member', 403);
       }
       // keep negotiating participants private until their browser confirms a real WebRTC connection
-      const p = { sock, userId: me.id, principal: me.principal, username: me.username, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: newResumeToken() };
+      const p = { sock, userId: me.id, principal: me.principal, username: me.username, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: newResumeToken(), call: newCallId() };
       rtcBySocket.set(sock, p); rtcOf(room).set(sock, p);
       reply({ type: 'chat_rtc_joined', nonce: msg.nonce, room, iceServers: ice, people: rtcPublic(room), resume: p.resume });
       return true;
@@ -286,10 +287,12 @@ async function handle(sock, me, msg, reply) {
       const allowed = rtcOf(p.room);
       const wanted = [], refs = [], seen = new Set();
       for (const source of msg.sources.slice(0, 30)) {
-        const owner = [...allowed.values()].find(x => x.principal === String(source?.userId));
         const name = clean(source?.trackName, 40);
+        // in the call twice (a second tab, or an old connection that hasn't been noticed dead yet): the newest one that is connected
+        const theirs = [...allowed.values()].filter(x => x.principal === String(source?.userId) && x.sock !== sock && x.tracks.some(t => t.trackName === name)).reverse();
+        const owner = theirs.find(x => x.connected && !x.parked) || theirs.find(x => x.connected) || theirs[0];
         const key = owner && `${owner.publish}:${name}`;
-        if (owner && owner.sock !== sock && owner.tracks.some(t => t.trackName === name) && !seen.has(key)) { seen.add(key); refs.push({ userId: owner.principal, username: owner.username, sessionId: owner.publish, trackName: name }); }
+        if (owner && !seen.has(key)) { seen.add(key); refs.push({ userId: owner.principal, username: owner.username, sessionId: owner.publish, trackName: name }); }
       }
       // the client sends its authoritative desired subscription snapshot: retire what disappeared first
       const desired = new Set(refs.map(r => `${r.sessionId}:${r.trackName}`));
@@ -303,9 +306,12 @@ async function handle(sock, me, msg, reply) {
       const out = await backendOf(p).subscribe(p.receive, wanted);
       const remoteTracks = allocated(wanted, out.tracks).map(t => ({ ...t, ...(refs.find(x => x.sessionId === t.sessionId && x.trackName === t.trackName) || {}) }));
       p.subscriptions = [...p.subscriptions, ...remoteTracks];
+      // refused tracks are reported, so the client asks again: nothing was sent on them yet (empty_track_error) when somebody has only just joined
+      const rejected = refs.filter(r => !p.subscriptions.some(s => s.sessionId === r.sessionId && s.trackName === r.trackName)).map(r => ({ userId: r.userId, trackName: r.trackName }));
+      if (rejected.length) console.warn('[voice] subscribe refused', rejected.length, 'of', wanted.length, [...new Set((out.tracks || []).map(t => t?.errorCode).filter(Boolean))].join(',') || 'no error code');
       if (!remoteTracks.length) throw err('realtime_track_rejected', 502);
       if ((watchChanged || remoteTracks.some(t => t.trackName === 'screen')) && p.connected) setImmediate(() => rtcBroadcast(p.room));
-      reply({ type: 'chat_rtc_offer', nonce: msg.nonce, room: p.room, session: 'receive', sessionDescription: out.sessionDescription, tracks: remoteTracks });
+      reply({ type: 'chat_rtc_offer', nonce: msg.nonce, room: p.room, session: 'receive', sessionDescription: out.sessionDescription, tracks: remoteTracks, rejected });
       return true;
     }
     case 'chat_rtc_answer': {
@@ -358,7 +364,7 @@ async function virtualJoin(sock, person, room) {
   if (backend === 'direct') [publish, receive, ice] = await Promise.all([R.createSession(), R.createSession(), iceServers()]);
   else { ice = await broker().R.iceServers(); publish = await broker().R.createSession(); }
   if (sock.readyState !== 1) { const be = backendOf({ backend }); Promise.allSettled([be.closeSession(publish), receive && be.closeSession(receive)]).catch(() => {}); throw err('cancelled', 409); }
-  const p = { sock, userId: person.principal, principal: person.principal, username: person.username, ...extOf(person), virtual: true, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: null };
+  const p = { sock, userId: person.principal, principal: person.principal, username: person.username, ...extOf(person), virtual: true, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: null, call: newCallId() };
   rtcBySocket.set(sock, p); rtcOf(room).set(sock, p);
   return { room, iceServers: ice, people: rtcPublic(room) };
 }
