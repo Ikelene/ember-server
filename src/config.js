@@ -40,6 +40,9 @@ const DEFAULTS = {
   link_previews: { proxy: '' },
   // DMs hosted here (PROTOCOL §4d): unencrypted messages are let in while someone in the DM has no keys, unless this forces encryption
   dms: { require_encryption: false },
+  // people of originChats (Rotur accounts) in the servers here, from their own app (PROTOCOL §21). host: the address each server
+  // gets over there, with {slug} in it ('oc-{slug}.example.com'); '' = this homeserver's own address with /oc/<slug>
+  originchats: { enabled: false, host: '' },
 };
 const CREATION_MODES = ['admins', 'allowlist', 'request', 'anyone'];
 // client-neutral invite links (https://<domain>/i/<slug>/<code>): the "Open in" buttons of the invite page. In a url
@@ -161,6 +164,12 @@ function sanitizeLinkPreviews(v, bad) {
   bad('invalid_preview_proxy'); return {};
 }
 
+// originchats.host: a host name with {slug} in its first label, or ''. null = not one
+function ocHost(v) {
+  const h = v === null ? '' : typeof v === 'string' ? v.trim().toLowerCase() : null;
+  return h === '' || (h && h.length <= 200 && /^[a-z0-9-]*\{slug\}[a-z0-9-]*\./.test(h) && DOMAIN.test(h.replace('{slug}', 'x').replace(/:\d{1,5}$/, ''))) ? h : null;
+}
+
 // validate a (partial) settings object. loose = ignore unknown keys / bad values quietly (hand-edited file)
 function sanitize(p, loose = false) {
   p = renameLegacySettings(p);
@@ -260,6 +269,15 @@ function sanitize(p, loose = false) {
     if (!p.dms || typeof p.dms !== 'object' || Array.isArray(p.dms) || (p.dms.require_encryption !== undefined && typeof p.dms.require_encryption !== 'boolean')) bad('invalid_dms');
     else if (p.dms.require_encryption !== undefined) out.dms = { require_encryption: p.dms.require_encryption };
   }
+  if (p.originchats !== undefined) {
+    const v = p.originchats, o = {};
+    if (!v || typeof v !== 'object' || Array.isArray(v) || (v.enabled !== undefined && typeof v.enabled !== 'boolean')) bad('invalid_originchats');
+    else {
+      if (v.enabled !== undefined) o.enabled = v.enabled;
+      if (v.host !== undefined) { const h = ocHost(v.host); if (h !== null) o.host = h; else bad('invalid_originchats_host'); }
+      out.originchats = o;
+    }
+  }
   if (p.tags !== undefined) {
     const ok = Array.isArray(p.tags) && p.tags.length <= 8 && p.tags.every(t => typeof t === 'string' && t.trim().length >= 1 && t.trim().length <= 24 && !t.includes(','));
     if (ok) out.tags = [...new Set(p.tags.map(t => t.trim().toLowerCase()))]; else bad('invalid_tags');
@@ -278,6 +296,7 @@ function get() {
   v.uploads = uploadsOf(data.uploads);
   v.link_previews = { proxy: data.link_previews?.proxy || '' };
   v.dms = { require_encryption: data.dms?.require_encryption === true };
+  v.originchats = { enabled: data.originchats?.enabled === true, host: ocHost(env('ORIGINCHATS_HOST') || null) || data.originchats?.host || '' };
   if (env('NOOKARA_URL')) v.nookara_url = normalizeOrigin(env('NOOKARA_URL')) || v.nookara_url;
   v.public_url = normalizeOrigin(env('PUBLIC_URL') || v.public_url || `http://localhost:${PORT}`);
   v.nookara_url = normalizeOrigin(v.nookara_url);
@@ -333,6 +352,7 @@ function update(patch) {
   if (clean.invites) { clean.invites = { ...(data.invites || {}), ...clean.invites }; for (const k of ['url_base', 'clients']) if (clean.invites[k] === null) delete clean.invites[k]; }
   if (clean.federation) clean.federation = FS.merge(data.federation || {}, clean.federation);
   if (clean.social) clean.social = { ...(data.social || {}), ...clean.social };
+  if (clean.originchats) clean.originchats = { ...(data.originchats || {}), ...clean.originchats };
   if (clean.uploads) { // (a partial image / video block changes only what it names)
     const cur = data.uploads || {};
     clean.uploads = { ...cur, ...clean.uploads, ...(clean.uploads.image ? { image: { ...(cur.image || {}), ...clean.uploads.image } } : {}), ...(clean.uploads.video ? { video: { ...(cur.video || {}), ...clean.uploads.video } } : {}) };
@@ -395,7 +415,7 @@ function adminView() {
     youtube: v.youtube, nookara_registration: v.nookara_registration, tags: v.tags, ember_clients: v.ember_clients,
     push: v.push, invites: v.invites,
     // what uploads and link previews cost the homeserver (storage / expiry / files per member: GET /api/v2/homeserver/limits)
-    uploads: v.uploads, link_previews: v.link_previews, dms: v.dms,
+    uploads: v.uploads, link_previews: v.link_previews, dms: v.dms, originchats: { ...v.originchats, host_env: !!env('ORIGINCHATS_HOST') },
     image_compression_available: require('./images').available(), video_compression_available: require('./video').available(),
     bridges: { discord_oauth: v.bridges.discord_oauth ? { client_id: v.bridges.discord_oauth.client_id, has_secret: !!v.bridges.discord_oauth.client_secret } : null, discord_shards: v.bridges.discord_shards },
     voice: { cf_app_id: v.voice.cf_app_id, has_app_secret: !!v.voice.cf_app_secret, cf_turn_key_id: v.voice.cf_turn_key_id, has_turn_token: !!v.voice.cf_turn_token },

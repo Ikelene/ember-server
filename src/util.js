@@ -63,4 +63,8 @@ const sameNookara = (a, b) => { const x = canonNookara(a); return !!x && x === c
 // where Ember (the web client) lives: EMBER_CLIENT_URL, else ember.nookara.cc for Nookara, else <nookara_url>/chat/
 const emberBase = nookaraUrl => env('CLIENT_URL') ? env('CLIENT_URL').replace(/\/+$/, '') + '/' : (canonNookara(nookaraUrl) === 'https://nookara.cc' ? 'https://ember.nookara.cc/' : String(nookaraUrl).replace(/\/+$/, '') + '/chat');
 
-module.exports = { err, normalizeOrigin, sameNookara, canonNookara, emberBase, b64url, fromB64url, sha256, randHex, randId, now, clean, setupCode, normCode, safeEqual, limiter, log, CROCKFORD };
+// e0123456789 <-> 4886718345: the ten hex digits of an emoji's or sticker's id, as a number
+const numberOf = id => String(parseInt(id.slice(1), 16));
+const idOfNumber = (kind, n) => (/^\d{1,13}$/.test(n) && Number(n) <= 0xffffffffff ? kind + Number(n).toString(16).padStart(10, '0') : null);
+
+module.exports = { numberOf, idOfNumber, err, normalizeOrigin, sameNookara, canonNookara, emberBase, b64url, fromB64url, sha256, randHex, randId, now, clean, setupCode, normCode, safeEqual, limiter, log, CROCKFORD };

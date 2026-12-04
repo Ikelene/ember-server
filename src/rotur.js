@@ -19,11 +19,11 @@ let SITE = 'https://rotur.dev', API = 'https://api.rotur.dev/v3'; // (tests: the
 
 const is = domain => domain === DOMAIN;
 const method = () => config.get().accounts.login_methods.find(m => m.kind === 'rotur' && m.enabled) || null;
-// Rotur accounts come in through the login method and nothing else: while it is on, whatever remote_accounts says about Ember
-// homeservers, unless its list blocks rotur.dev by name
+// Rotur accounts come in through the login method or through originChats' own app (originchats/, PROTOCOL §21) and nothing else:
+// while one of them is on, whatever remote_accounts says about Ember homeservers, unless its list blocks rotur.dev by name
 function allowed() {
   const r = config.get().accounts.remote_accounts;
-  return config.mode() === 'local' && !!method() && !(r.mode === 'blocklist' && R.domainMatches(r.list, DOMAIN));
+  return config.mode() === 'local' && (!!method() || config.get().originchats.enabled) && !(r.mode === 'blocklist' && R.domainMatches(r.list, DOMAIN));
 }
 
 // The key a validator is made for names this server and one sign-in. It has the shape originChats uses, the one rotur holds a
@@ -91,10 +91,13 @@ async function publicProfile(id) {
   return { username: d.username, name: line(d.display_name, 64), picture: picture(d.pfp), banner: picture(d.banner), bio: typeof d.bio === 'string' ? d.bio.slice(0, 300) : null, pronouns: line(d.pronouns, 40) };
 }
 // a validator made for this sign-in -> what upsertUser (federation/remote.js) takes. Throws { login }
-async function check(state, validator) {
+// origin: only one made by a page of this server counts
+const check = (state, validator) => verify(validator, { key: keyFor(state), origin: new URL(config.publicUrl()).origin });
+// the same for a key this server gave originChats' app (originchats/conn.js), which makes its validators on its own page
+const checkKey = (key, validator) => verify(validator, { key });
+async function verify(validator, about) {
   if (typeof validator !== 'string' || !/^[A-Za-z0-9._:-]{1,64},[a-f0-9]{16,128}$/.test(validator)) throw fail('provider_failed', 'malformed validator');
-  // origin: only one made by a page of this server counts
-  const q = new URLSearchParams({ key: keyFor(state), v: validator, origin: new URL(config.publicUrl()).origin });
+  const q = new URLSearchParams({ ...about, v: validator });
   let r; try { r = await safe.request('GET', `${API}/validators/verify?${q}`); } catch (e) { throw fail('provider_failed', e.message); }
   const d = r.status === 200 ? r.json() : null;
   if (d?.valid !== true) throw fail(REFUSED[d?.code] || 'provider_failed', `verify ${r.status} ${d?.code || ''}`);
@@ -104,4 +107,4 @@ async function check(state, validator) {
 }
 
 const _test = { urls(site, api) { SITE = site; API = api; } };
-module.exports = { DOMAIN, is, method, allowed, keyFor, startPage, backPage, errorOf, publicProfile, check, _test };
+module.exports = { DOMAIN, is, method, allowed, keyFor, startPage, backPage, errorOf, publicProfile, check, checkKey, _test };

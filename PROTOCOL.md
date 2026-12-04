@@ -145,7 +145,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
 - `registration` applies only to local mode.
 - `accounts` and `login` are the homeserver's account settings and where to sign in (§4a); `login` is only there when accounts are hosted here. `accounts_mode` and `registration` stay for old clients.
 - `features.signing` is false in local mode. `features.youtube` is true only when the optional yt-dlp player works (§15).
-- `features.emoji_links`: this homeserver answers `GET /emojis/<eid>` (§6.1.2).
+- `features.emoji_links`: this homeserver answers `GET /emojis/<eid>`; `features.emoji_numbers`: also with the id as a number (§6.1.2).
 - `features.minecraft` is always true (the Ember Link game gateway, §18); `features.bridges` says which bridge bots the owner has configured (§16; CloudLink needs none, §17).
 - `protocol` stays `1` for old clients; `protocol_version: 2` says the homeserver hosts many servers (§5a).
 - `homeserver` is the homeserver itself: its `domain` (the part after `@` in a server address) and its own `name` / `description` / `icon_url` (the same values as the top-level ones).
@@ -1050,7 +1050,7 @@ Message history/pins/search and `chat_reactions.reactions` return `{ emoji, coun
 
 ### 6.1.2 Emoji links
 
-`GET /emojis/:id` (not under `/api`, no sign-in) is the picture of a custom emoji. `:id` is the `eid`, or `<name>-<eid>`; the name is only there for people to read, and an extension may follow. 404 when there is no such emoji. This is the address originChats clients make out of `<emoji:host/id>`, so an emoji of this homeserver can be written as `<emoji:HOST/blobcat-e0123456789>` on an originChats server. Servers that answer it say `features.emoji_links: true`.
+`GET /emojis/:id` (not under `/api`, no sign-in) is the picture of a custom emoji. `:id` is the `eid`, `<name>-<eid>` (the name is only there for people to read), or the `eid`'s ten hex digits as a decimal number (`e0123456789` is `4886718345`); an extension may follow. 404 when there is no such emoji. This is the address originChats clients make out of `<emoji:host/id>`, and they only read ids that are numbers: an emoji of this homeserver is `<emoji:HOST/4886718345>` on an originChats server. Servers that answer it say `features.emoji_links: true`, and `features.emoji_numbers: true` when they take the number.
 
 ### 6.1.1 Stickers
 
@@ -2253,3 +2253,21 @@ X-Ember-Homeserver: <this homeserver's domain>
 - A pushkey the gateway lists in `rejected` is deleted. Any other 2xx sets `last_ok_at`. A `429` or `5xx` is tried again after 1, 4 and 15 seconds (signed anew each time); any other answer stands, and a non-2xx answer is written to the log (one line a minute per gateway).
 - One request per pusher, in order per gateway, 5 seconds each at most, off the message path: a slow or dead gateway never delays a message (more than 500 waiting for one gateway are dropped). Requests only go to public addresses and follow no redirects (the rule of §4a's outside logins; `EMBER_DEV=1` lifts it).
 - This is separate from §12.3 (`relay/notify`, Nookara accounts on a registered instance): both are sent, and a client that has a pusher here should switch the relay push off for this instance on Nookara, or it is told twice.
+
+---
+
+## 21. originChats
+
+People of [originChats](https://originchats.com) can join the servers here from originChats' own app, with their Rotur account. The homeserver speaks originChats' WebSocket protocol itself (`src/originchats/`), so to that app every server here is an originChats server. `docs/ORIGINCHATS.md` is the page for people who work on originChats: packets, reasons and what isn't supported. This section is what operators and Ember clients need.
+
+**Switch.** Homeserver setting `originchats: { enabled, host }` (`PATCH /api/v1/instance/settings`, off by default; errors `invalid_originchats`, `invalid_originchats_host`). Only with `accounts_mode: "local"`. `GET` adds `host_env: true` when `EMBER_ORIGINCHATS_HOST` sets the host. While it is on, Rotur accounts are let in here even without the `rotur` login method (§4a), unless a `blocklist` names `rotur.dev`; a server's own rule about accounts from elsewhere (`join.remote_accounts`) decides for that server. Switching it off, or a rule that now says no, ends the connections.
+
+**Addresses.** `host` is a host name with `{slug}` in its first label (`oc-{slug}.example.org`). Those names need DNS, TLS and a reverse proxy that passes the `Host` header and WebSockets on to this server. `<public host>/oc/<slug>` always works too, but originChats' invite links, emojis and stickers can't hold a path. The server object has `originchats: { address }` for members while the server takes these people. Only these names are answered: the sign-in key holds the address, and a key for a foreign name would let its owner sign in here as their visitors.
+
+**Accounts.** A Rotur account is the same user as with the `rotur` login method: kind `remote`, `<rotur id>@rotur.dev`. The validator is made for `originChats-https://<address>-<32 characters>`, new for every connection, and checked with Rotur once. The session that comes back is an ordinary one with the scope `chat`; leaving or being removed from the server revokes it. Over there, everyone who isn't a Rotur account is `<name>~<home>` with the id `<id>~<home>` (bots `bot<id>~<home>`).
+
+**Events** come from the gateway (§7): a connection is a socket there like any other, so it gets what its person may see. `invisible` in their app counts as offline here.
+
+**Ids.** Custom emojis and stickers have numbers over there: the ten hex digits of the `eid` / `tid`, read as a number (§6.1.2).
+
+Not translated: threads, voice, polls, slash commands, webhooks, changing the server, DMs.

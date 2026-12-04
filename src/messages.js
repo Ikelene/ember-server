@@ -645,19 +645,21 @@ function searchFilters(q, tz) {
   return { q, ...out };
 }
 // whole community: from:name in:channel has:image|video|file|link|embed|sound|audio, plus searchFilters
-function searchServer(sid, me, raw, { offset, tz } = {}) {
+// extra: [{ sql, params }] more conditions (originchats/conn.js: what its app's search panel asks for), cid: one channel only
+function searchServer(sid, me, raw, { offset, tz, extra = [], cid = null } = {}) {
   const { c, snap } = C.memberCommunity(sid, me);
   const per = S().get(c).messages.search_results;
   let q = String(raw || '').slice(0, 200);
   const take = re => { const out = []; q = q.replace(re, (all, v) => { out.push(v.toLowerCase()); return ' '; }); return out; };
-  const from = take(/(?:^|\s)from:@?([\w.-]{2,32})/gi);
+  const from = take(/(?:^|\s)from:@?([\w.-]{2,32}(?:@[a-z0-9.-]{1,100})?)/gi);
   const inCh = take(/(?:^|\s)in:#?([a-z0-9_-]{1,40})/gi);
   const has = take(/(?:^|\s)has:(image|video|file|link|embed|sound|audio)/gi);
   const f = searchFilters(q, tz);
   q = f.q.trim();
   let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles', 'starboard'].includes(c.type) && !(c.type === 'game' && C.cfgOf(c).purpose !== 'chat') && readsHistory(snap, c, me.id));
+  if (cid) list = list.filter(c => c.cid === cid);
   if (inCh.length) list = list.filter(c => inCh.includes(c.name.toLowerCase()));
-  if (!list.length || (!q && !from.length && !has.length && !f.mentions.length && f.before == null && f.after == null && f.pinned == null)) return { messages: [], total: 0 };
+  if (!list.length || (!q && !from.length && !has.length && !f.mentions.length && f.before == null && f.after == null && f.pinned == null && !extra.length)) return { messages: [], total: 0 };
   let where = `m.channel_id IN (${db.inList(list)}) AND m.system = 0`;
   const params = list.map(c => c.id);
   if (q) { where += " AND m.body LIKE ? ESCAPE '\\'"; params.push(`%${likeEsc(q)}%`); }
@@ -689,6 +691,7 @@ function searchServer(sid, me, raw, { offset, tz } = {}) {
   if (f.before != null) { where += ' AND m.created_at < ?'; params.push(f.before); }
   if (f.after != null) { where += ' AND m.created_at >= ?'; params.push(f.after); }
   if (f.pinned != null) where += f.pinned ? ' AND m.pinned_at IS NOT NULL' : ' AND m.pinned_at IS NULL';
+  for (const x of extra) { where += ` AND ${x.sql}`; params.push(...(x.params || [])); }
   const off = Math.max(0, Math.min(Number(offset) || 0, 500));
   const from_ = ' FROM messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to';
   const rows = db.raw().prepare(`${SELECT_MSG} WHERE ${where} ORDER BY m.id DESC LIMIT ${per} OFFSET ${off}`).all(...params);

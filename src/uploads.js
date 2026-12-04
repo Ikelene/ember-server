@@ -327,7 +327,8 @@ function saveSticker(buf, tid) {
 }
 
 // parse one multipart file field into memory. -> { buffer, filename, fields }
-function readMultipart(req, { maxBytes, field = 'file', fieldSize = 8192 } = {}) {
+// gate(fields): looks at the fields sent before the file, throws to refuse it unread
+function readMultipart(req, { maxBytes, field = 'file', fieldSize = 8192, gate = null } = {}) {
   return new Promise((resolve, reject) => {
     let bb;
     try { bb = Busboy({ headers: req.headers, limits: { fileSize: maxBytes, files: 1, fields: 20, fieldSize } }); } catch { return reject(err('bad_request', 400)); }
@@ -336,6 +337,7 @@ function readMultipart(req, { maxBytes, field = 'file', fieldSize = 8192 } = {})
     bb.on('file', (name, stream, info) => {
       const chunks = [];
       if (name !== field) { stream.resume(); return; }
+      try { gate?.(fields); } catch (e) { tooBig = true; req.unpipe(bb); req.resume(); stream.resume(); reject(e); return; }
       stream.on('data', d => { if (!tooBig) chunks.push(d); });
       stream.on('limit', () => { tooBig = true; chunks.length = 0; req.unpipe(bb); req.resume(); stream.resume(); reject(err('file_too_large', 413, { max_mb: maxBytes / (1024 * 1024) })); });
       stream.on('end', () => { if (!tooBig) file = { buffer: Buffer.concat(chunks), filename: info.filename }; });
@@ -372,10 +374,11 @@ function readForm(req, { maxBytes = 8 * 1024 * 1024, maxFiles = 10, maxTotal = M
 }
 
 // GET /uploads/*  (with Range support so video / audio can seek)
-// GET /emojis/<eid> (or <name>-<eid>, with or without an extension): the address originChats clients make out of <emoji:server/id> (PROTOCOL 6.1.2)
-const EMOJI_LINK = /^\/emojis\/(?:[A-Za-z0-9_]{1,32}-)?(e[0-9a-f]{10})(?:\.[a-z]{3,4})?$/;
+// GET /emojis/<eid> (or <name>-<eid>, or the eid as a plain number, with or without an extension): the address originChats clients make
+// out of <emoji:server/id> (PROTOCOL 6.1.2). Their app only shows ids that are numbers
+const EMOJI_LINK = /^\/emojis\/(?:(?:[A-Za-z0-9_]{1,32}-)?(e[0-9a-f]{10})|(\d{1,13}))(?:\.[a-z]{3,4})?$/;
 function serveEmoji(req, res, pathname) {
-  const eid = EMOJI_LINK.exec(pathname)?.[1];
+  const m = EMOJI_LINK.exec(pathname), eid = m && (m[1] || require('./util').idOfNumber('e', m[2]));
   const ext = eid && ['png', 'gif', 'webp', 'jpg'].find(x => fs.existsSync(path.join(root(), 'emojis', `${eid}.${x}`)));
   return ext ? serve(req, res, `emojis/${eid}.${ext}`) : false;
 }
