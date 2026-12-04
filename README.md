@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ember-protocol-on-dark.svg">
+  <img src="docs/ember-protocol-on-light.svg" alt="Ember protocol logo" width="96" height="96">
+</picture>
+
 # ember-server
 
 > Formerly **Bonfire** / `bonfire-server`, with Nookara formerly called Velora. Ember is an open chat protocol: anyone can write an Ember client and use or run Ember servers. See [Upgrading from bonfire-server](#upgrading-from-bonfire-server) for what was renamed and what still accepts the old names.

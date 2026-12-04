@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ember-protocol-on-dark.svg">
+  <img src="docs/ember-protocol-on-light.svg" alt="Ember protocol logo" width="96" height="96">
+</picture>
+
 # Ember Instance Protocol - v1
 
 > **Ember is an open protocol.** Anyone can write an Ember client and use or run Ember servers. Nookara's own clients (web, desktop, Android) are just the ones the Nookara ecosystem uses; this document is all a third-party client or server needs.
