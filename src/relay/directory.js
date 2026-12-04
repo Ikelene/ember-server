@@ -25,9 +25,10 @@ function payload() {
     tags: Array.isArray(cfg.tags) ? cfg.tags.slice(0, 8) : [],
   });
   // One listed server: exactly the entry Nookara has always taken. Several: the oldest stays in those fields (older Nookara
-  // versions read only those) and all of them ride along in `communities`, which Nookara lists one row each.
+  // versions read only those) and all of them ride along in `communities`, which Nookara lists one row each. Once it has those
+  // rows (`sids` of the last push) a single server goes as a row too.
   const out = { listed: true, ...entry(list[0]) };
-  if (list.length > 1) out.communities = list.map(c => ({ sid: c.sid, slug: c.slug, address: C.addressOf(c), ...entry(c) }));
+  if (list.length > 1 || last()?.sids) out.communities = list.map(c => ({ sid: c.sid, listed: true, slug: c.slug, address: C.addressOf(c), ...entry(c) }));
   return out;
 }
 const last = () => { try { return JSON.parse(db.metaGet('nookara_dir') || 'null'); } catch { return null; } };
@@ -40,6 +41,9 @@ async function push(force = false) {
   busy = true;
   try {
     let body = { ...p }, out;
+    // servers that were rows and are not listed (or not here) any more: Nookara only takes off what it is told to
+    const gone = (prev?.sids || []).filter(sid => !p.communities?.some(c => c.sid === sid)).map(sid => ({ sid, listed: false }));
+    if (gone.length) body.communities = [...(p.communities || []), ...gone];
     for (let i = 0; i < 5; i++) { // Nookara only stores https links: drop a link it refuses rather than the whole listing
       try { out = await client.call('PUT', relayPath('/directory'), body); break; } catch (e) {
         if (e.code === 'invalid_communities' && body.communities) { delete body.communities; continue; } // a Nookara that does not take the list yet
@@ -49,8 +53,9 @@ async function push(force = false) {
         throw e;
       }
     }
-    db.metaSet('nookara_dir', JSON.stringify({ fp, at: Date.now(), listed: p.listed }));
-    info = { listed: !!out?.listed, hidden_by_staff: !!out?.hidden_by_staff, pushed_at: Date.now(), last_error: null };
+    db.metaSet('nookara_dir', JSON.stringify({ fp, at: Date.now(), listed: p.listed, sids: body.communities ? (p.communities || []).map(c => c.sid) : prev?.sids }));
+    const rows = Array.isArray(out?.communities) ? out.communities : [out]; // (one answer per server when it got a list)
+    info = { listed: rows.some(x => x?.listed), hidden_by_staff: rows.some(x => x?.hidden_by_staff), pushed_at: Date.now(), last_error: null };
     return out;
   } catch (e) { info.last_error = e.code || e.message; return null; } finally { busy = false; }
 }
