@@ -225,7 +225,7 @@ async function handle(sock, me, msg, reply) {
         throw err('not_a_member', 403);
       }
       // keep negotiating participants private until their browser confirms a real WebRTC connection
-      const p = { sock, userId: me.id, principal: me.principal, username: me.username, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: newResumeToken(), call: newCallId() };
+      const p = { sock, userId: me.id, principal: me.principal, username: me.username, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: newResumeToken(), call: newCallId(), at: Date.now() };
       rtcBySocket.set(sock, p); rtcOf(room).set(sock, p);
       reply({ type: 'chat_rtc_joined', nonce: msg.nonce, room, iceServers: ice, people: rtcPublic(room), resume: p.resume });
       return true;
@@ -308,7 +308,7 @@ async function handle(sock, me, msg, reply) {
       p.subscriptions = [...p.subscriptions, ...remoteTracks];
       // refused tracks are reported, so the client asks again: nothing was sent on them yet (empty_track_error) when somebody has only just joined
       const rejected = refs.filter(r => !p.subscriptions.some(s => s.sessionId === r.sessionId && s.trackName === r.trackName)).map(r => ({ userId: r.userId, trackName: r.trackName }));
-      if (rejected.length) console.warn('[voice] subscribe refused', rejected.length, 'of', wanted.length, [...new Set((out.tracks || []).map(t => t?.errorCode).filter(Boolean))].join(',') || 'no error code');
+      if (rejected.length) console.warn('[voice] subscribe refused', rejected.length, 'of', wanted.length, [...new Set((out.tracks || []).map(t => t?.errorCode).filter(Boolean))].join(',') || 'no error code', rejected.map(r => { const o = [...allowed.values()].filter(x => x.principal === r.userId && x.tracks.some(t => t.trackName === r.trackName)); return `${r.userId}/${r.trackName} (${o.map(x => `joined ${Math.round((Date.now() - x.at) / 1000)}s ago${x.parked ? ', socket gone' : ''}${x.connected ? '' : ', not connected'}`).join('; ')})`; }).join(', '), 'for', p.principal);
       if (!remoteTracks.length) throw err('realtime_track_rejected', 502);
       if ((watchChanged || remoteTracks.some(t => t.trackName === 'screen')) && p.connected) setImmediate(() => rtcBroadcast(p.room));
       reply({ type: 'chat_rtc_offer', nonce: msg.nonce, room: p.room, session: 'receive', sessionDescription: out.sessionDescription, tracks: remoteTracks, rejected });
@@ -364,7 +364,7 @@ async function virtualJoin(sock, person, room) {
   if (backend === 'direct') [publish, receive, ice] = await Promise.all([R.createSession(), R.createSession(), iceServers()]);
   else { ice = await broker().R.iceServers(); publish = await broker().R.createSession(); }
   if (sock.readyState !== 1) { const be = backendOf({ backend }); Promise.allSettled([be.closeSession(publish), receive && be.closeSession(receive)]).catch(() => {}); throw err('cancelled', 409); }
-  const p = { sock, userId: person.principal, principal: person.principal, username: person.username, ...extOf(person), virtual: true, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: null, call: newCallId() };
+  const p = { sock, userId: person.principal, principal: person.principal, username: person.username, ...extOf(person), virtual: true, room, publish, receive, backend, tracks: [], subscriptions: [], connected: false, resume: null, call: newCallId(), at: Date.now() };
   rtcBySocket.set(sock, p); rtcOf(room).set(sock, p);
   return { room, iceServers: ice, people: rtcPublic(room) };
 }

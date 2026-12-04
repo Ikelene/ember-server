@@ -156,7 +156,8 @@ class EmberPeer extends EventEmitter {
       if (!this.active || gen !== this.gen) return;
       log(`${this.tag} subscribe failed: ${e.message}`);
       if (e.frame?.error === 'realtime_upstream' && this.pc?.connectionState !== 'connected') return this.rejoinSoon('receive session expired');
-      setTimeout(() => { if (this.active && gen === this.gen) this.queueSubscribe(this.lastPeople); }, this.subRetries++ < 5 ? 1000 : 5000);
+      clearTimeout(this.subTimer); // (one retry waiting at a time, however often the room changes)
+      this.subTimer = setTimeout(() => { if (this.active && gen === this.gen) this.queueSubscribe(this.lastPeople); }, this.subRetries++ < 5 ? 1000 : 5000);
     });
     return this.serial;
   }
