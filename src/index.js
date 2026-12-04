@@ -21,6 +21,8 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   config.watch();
 
   const app = new App({ trustProxy: env('TRUST_PROXY') === '1' });
+  require('./originchats').init(app);
+  app.fallback((req, res, pathname) => require('./originchats').handleHttp(app, req, res, pathname)); // the servers' originChats addresses (PROTOCOL §21)
   app.fallback((req, res, pathname) => (pathname.startsWith('/uploads/') && (req.method === 'GET' || req.method === 'HEAD') ? uploads.serve(req, res) : false));
   app.fallback((req, res, pathname) => (pathname.startsWith('/emojis/') && (req.method === 'GET' || req.method === 'HEAD') ? uploads.serveEmoji(req, res, pathname) : false));
   const doRestart = restart || (() => {

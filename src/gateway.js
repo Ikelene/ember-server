@@ -135,7 +135,8 @@ const isOnline = userId => (byUser.get(Number(userId))?.size || 0) > 0;
 // when that changes, settled for 2 s like bots (a quick reconnect sends nothing)
 const peopleSent = new Set(), peoplePending = new Map();
 // connected, or signed up for wake pings while their client sleeps (wake.js, §7.2): both count as here
-const present = userId => isOnline(userId) || require('./wake').active(userId);
+// (an originChats app that is set to invisible is connected, but nobody is told: bf.hidden, originchats/conn.js)
+const present = userId => [...(byUser.get(Number(userId)) || [])].some(s => !s.bf.hidden) || require('./wake').active(userId);
 function peopleChanged(userId) {
   userId = Number(userId);
   clearTimeout(peoplePending.get(userId));
@@ -270,7 +271,7 @@ function onConnection(sock, req) {
         byUser.delete(uid);
         peopleChanged(uid);
         try { db.run('UPDATE users SET last_online = ? WHERE id = ?', Date.now(), uid); } catch (e) { console.error('[gateway] last_online', e.message); }
-      }
+      } else if (set) peopleChanged(uid); // (what is left may be a hidden one)
     }
     for (const [id, set] of subs) { set.delete(sock); if (!set.size) subs.delete(id); }
     CL().socketClosed(sock);
@@ -290,6 +291,7 @@ function attach(httpServer) {
     let p = ''; try { p = new URL(req.url, 'http://x').pathname; } catch { /* bad url */ }
     if (p === '/bot/gateway') return require('./bots').handleUpgrade(req, socket, head); // Discord-style bot gateway
     if (p === '/plugin-gateway' || p === '/game-gateway') return require('./plugins').handleUpgrade(req, socket, head); // plugins that draw dynamic channels, PROTOCOL §18 (the old path: Ember Link before 0.3)
+    if (require('./originchats').handleUpgrade(req, socket, head, p)) return; // originChats' own app (PROTOCOL §21)
     if (p !== '/gateway') { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
   });
@@ -304,6 +306,7 @@ function attach(httpServer) {
   if (!cfgHooked) { cfgHooked = true; config.events.on('change', () => broadcastAll({ type: 'instance_update', settings: config.publicView() })); }
 }
 function shutdown(code = 1001, reason = 'shutdown') {
+  require('./originchats').shutdown();
   clearInterval(heartbeat);
   closeAll(code, reason);
   require('./bots').shutdown();
@@ -311,4 +314,4 @@ function shutdown(code = 1001, reason = 'shutdown') {
   wss?.close();
 }
 
-module.exports = { restrictionChanged, attach, shutdown, send, subscribe, unsubscribe, dropCommunity, emit, emitWhere, pushToUser, pushToAdmins, broadcastAll, closeAll, closeUsers, onlineUserIds, counts, isOnline, socketsOf, present, peopleChanged };
+module.exports = { onConnection, restrictionChanged, attach, shutdown, send, subscribe, unsubscribe, dropCommunity, emit, emitWhere, pushToUser, pushToAdmins, broadcastAll, closeAll, closeUsers, onlineUserIds, counts, isOnline, socketsOf, present, peopleChanged };

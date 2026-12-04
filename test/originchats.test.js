@@ -1,0 +1,419 @@
+'use strict';
+// originChats' app talking to an Ember server (src/originchats, PROTOCOL §21) against a stand-in for Rotur: the addresses, signing in
+// and every way of joining, reading and writing, what each side sees of the other, moderation, and who is kept out.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const http = require('http');
+const crypto = require('crypto');
+const WebSocket = require('ws');
+const { tmpDir, api, wsClient } = require('./helpers');
+
+process.env.EMBER_DEV = '1'; // the stand-in is http on this machine
+for (const k of ['ACCOUNTS_MODE', 'OWNER', 'MANAGED', 'PUBLIC_URL', 'NOOKARA_URL', 'ORIGINCHATS_HOST', 'TRUST_PROXY']) delete process.env['EMBER_' + k];
+
+const config = require('../src/config');
+const rotur = require('../src/rotur');
+const X = require('../src/originchats');
+const { startServer } = require('../src/index');
+
+const dir = tmpDir(), MIST = '7ebdf483-5b9f-4b70-9edc-a1f2827391f9', JAKE = '11111111-5b9f-4b70-9edc-a1f2827391f9', SAM = '22222222-5b9f-4b70-9edc-a1f2827391f9';
+const USERS = { [MIST]: { id: MIST, username: 'Mist', display_name: 'Mist' }, [JAKE]: { id: JAKE, username: 'jake', display_name: 'jake' }, [SAM]: { id: SAM, username: 'sam', display_name: 'sam' } };
+let sticker, inst, base, owner, ember, rt, cove, general, host, api1;
+const open = [];
+test.beforeEach(() => { X.signins.reset(); require('../src/messages')._sendLimit.reset(); }); // (one person at one address does all of this)
+test.after(async () => { for (const c of open) c.ws.terminate(); ember?.close(); await inst?.close(); rt?.close(); rt?.closeAllConnections?.(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const made = new Map(); // validator -> the key it is for
+const mint = (id, key) => { const v = `${id},${crypto.randomBytes(32).toString('hex')}`; made.set(v, key); return v; };
+function standIn() {
+  return new Promise(done => {
+    rt = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x'), json = o => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      if (u.pathname === '/v3/validators/verify') {
+        const v = u.searchParams.get('v'), id = v.split(',')[0];
+        return json(made.get(v) === u.searchParams.get('key') ? { valid: true, id, username: USERS[id].username, minor: false } : { valid: false, code: 'invalid_validator' });
+      }
+      return json(USERS[u.pathname.slice(10)] || {});
+    });
+    rt.listen(0, '127.0.0.1', () => done(`http://127.0.0.1:${rt.address().port}`));
+  });
+}
+
+// their app: one socket, every packet kept
+async function connect(address = `${host}/oc/${cove.slug}`, opts = {}) {
+  const ws = new WebSocket(`ws://${address}`, opts), got = [], waiting = new Set();
+  const c = {
+    ws, got, closed: new Promise(r => ws.on('close', code => r(code))),
+    send: o => ws.send(JSON.stringify(o)),
+    // the next packet like that, from `from` on
+    wait: (is, from = 0, ms = 4000) => new Promise((ok, no) => {
+      const f = typeof is === 'string' ? p => p.cmd === is : is, hit = got.slice(from).find(f);
+      if (hit) return ok(hit);
+      const w = { f, ok: p => { clearTimeout(t); waiting.delete(w); ok(p); } }, t = setTimeout(() => { waiting.delete(w); no(new Error(`nothing like ${is}; got ${got.slice(from).map(p => p.cmd + (p.val && p.cmd.includes('error') ? `(${p.val})` : '')).join(', ')}`)); }, ms);
+      waiting.add(w);
+    }),
+    n: 0,
+    async ask(o) { const listener = `l${++c.n}`; c.send({ ...o, listener }); return c.wait(p => p.listener === listener); },
+    async auth(id, more = {}) {
+      const at = got.length;
+      c.send({ cmd: 'auth', client: 'originChats', device: 'computer', validator: mint(id, c.key), ...more });
+      return c.wait(p => p.cmd === 'ready' || p.cmd === 'auth_error', at);
+    },
+  };
+  ws.on('message', raw => { const p = JSON.parse(raw); got.push(p); for (const w of [...waiting]) if (w.f(p)) w.ok(p); });
+  await new Promise((ok, no) => { ws.on('open', ok); ws.on('error', no); ws.on('unexpected-response', (q, r) => no(new Error(String(r.statusCode)))); });
+  open.push(c);
+  c.hello = (await c.wait('handshake')).val;
+  c.key = c.hello.validator_key;
+  return c;
+}
+const join = async (id, more, address) => { const c = await connect(address), r = await c.auth(id, more); assert.equal(r.cmd, 'ready', JSON.stringify(r)); c.ready = r; return c; };
+const gone = c => { c.ws.close(); return c.closed; };
+const settle = ms => new Promise(r => setTimeout(r, ms));
+const fails = p => p.then(() => null, e => e.message);
+
+test('off until an admin turns it on; then every server that lets others in has an address', async () => {
+  const at = await standIn();
+  rotur._test.urls(at, `${at}/v3`);
+  inst = await startServer({ dataDir: dir, port: 0, host: '127.0.0.1' });
+  base = config.publicUrl(); host = new URL(base).host;
+  const reg = await api(base).post('/api/v1/auth/register', { username: 'olive', password: 'correct horse battery' });
+  owner = api(base, reg.body.session);
+  assert.equal((await owner.post('/api/v1/instance/claim', { code: inst.setup.current() })).status, 200);
+  const made1 = (await owner.post('/api/v1/servers', { name: 'Test Cove', join_policy: 'open' })).body;
+  cove = made1.server; general = made1.channels[0];
+  api1 = p => `/api/v1/servers/${cove.sid}${p}`;
+  ember = await wsClient(base).login(reg.body.session);
+  assert.equal(await fails(connect()), '404');
+  assert.equal(made1.server.originchats, undefined);
+  assert.throws(() => config.update({ originchats: { enabled: 'yes' } }), /invalid_originchats/);
+  assert.throws(() => config.update({ originchats: { host: 'example.com' } }), /invalid_originchats_host/);
+  config.update({ originchats: { enabled: true } });
+  assert.deepEqual((await owner.get(api1(''))).body.server.originchats, { address: `${host}/oc/${cove.slug}` });
+  const info = await api(base).get(`/oc/${cove.slug}/info`);
+  assert.equal(info.status, 200);
+  assert.equal(info.body.server.name, 'Test Cove');
+  assert.equal(info.body.stats.total_users, 1);
+  assert.equal((await api(base).get('/oc/nothing-here/info')).status, 404);
+});
+
+test('signing in: the key is for this address and this connection only', async () => {
+  const a = await connect(), b = await connect();
+  assert.match(a.key, new RegExp(`^originChats-http://${host}/oc/${cove.slug}-[A-Za-z0-9_-]{32}$`));
+  assert.notEqual(a.key, b.key);
+  assert.equal(a.hello.auth_mode, 'rotur');
+  assert.deepEqual(a.hello.access_control, { mode: 'open', has_password: false });
+  assert.equal(a.hello.server.owner.name, `olive~${config.domain()}`);
+  a.send({ cmd: 'messages_get', channel: general.name });
+  assert.equal((await a.wait('error')).val, 'Sign in first.');
+  a.send({ cmd: 'auth', validator: mint(MIST, b.key) }); // made for another connection
+  assert.match((await a.wait('auth_error')).val, /Rotur didn't confirm/);
+  a.send({ cmd: 'auth', validator: 'nonsense' });
+  while (a.got.filter(p => p.cmd === 'auth_error').length < 2) await settle(10);
+  const n = a.got.length;
+  const r = await a.auth(MIST);
+  assert.equal(r.cmd, 'ready', JSON.stringify(r));
+  const first = a.got.slice(n).map(p => p.cmd).filter(c => c !== 'auth_error');
+  assert.deepEqual(first.slice(0, 2), ['auth_success', 'ready']); // (in this order, or their app never asks for the roles)
+  assert.equal(r.user.username, 'Mist'); assert.equal(r.user.id, MIST); assert.deepEqual(r.user.roles, ['user']);
+  assert.ok(r.channels.some(c => c.name === general.name && c.permissions.send.includes('user')));
+  assert.equal(typeof r.unreads[general.name].total_messages, 'number');
+  const list = (await owner.get(api1('/members'))).body.members;
+  assert.ok(list.some(m => m.handle === 'mist@rotur.dev' || m.username === 'mist@rotur.dev'), JSON.stringify(list.map(m => m.username)));
+  // the session brings them back without Rotur, and a made-up one doesn't
+  await gone(a);
+  b.send({ cmd: 'auth', session: 'x'.repeat(43) });
+  assert.equal((await b.wait('auth_error')).reason, 'session_expired');
+  const at = b.got.length;
+  b.send({ cmd: 'auth', session: r.session_token });
+  assert.equal((await b.wait('ready', at)).user.username, 'Mist');
+  await gone(b);
+});
+
+test('messages both ways: the answer is the event, and ids, names and replies make sense to both', async () => {
+  const mist = await join(MIST), jake = await join(JAKE);
+  const sent = await mist.ask({ cmd: 'message_new', channel: general.name, content: `hi <@1~${config.domain()}> and <@${JAKE}>`, request_id: 'r1' });
+  assert.equal(sent.cmd, 'message_new'); assert.equal(sent.message.user, 'Mist'); assert.equal(sent.message.author_id, MIST);
+  const seen = await jake.wait(p => p.cmd === 'message_new' && p.message.id === sent.message.id);
+  assert.equal(seen.listener, undefined); assert.equal(seen.message.pings.you, true); assert.equal(sent.message.pings.you, false);
+  const f = await ember.waitFor(m => m.type === 'chat_message' && m.message.id === sent.message.id);
+  assert.equal(f.message.body, `hi <@l:1> and <@${JAKE}@rotur.dev>`);
+  // sent again because the answer was late: the same message, not a second one
+  const again = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'hi again', request_id: 'r1' });
+  assert.equal(again.message.id, sent.message.id);
+  // from Ember, a reply
+  const back = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'hello there', reply_to: sent.message.id })).body.message;
+  const got = await mist.wait(p => p.cmd === 'message_new' && p.message.id === back.id);
+  assert.equal(got.message.user, `olive~${config.domain()}`); assert.equal(got.message.reply_to.id, sent.message.id); assert.equal(got.message.pings.you, true);
+  // reactions, edits, pins, deletes
+  const re = await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.message.id, emoji: '🔥' });
+  assert.equal(re.cmd, 'reaction_add'); assert.equal(re.from, 'jake');
+  assert.equal((await mist.wait('reaction_add')).total, 1);
+  assert.equal((await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.message.id, emoji: '🔥' })).from, 'jake'); // (nothing changed: still an answer)
+  const ed = await mist.ask({ cmd: 'message_edit', channel: general.name, id: sent.message.id, content: 'edited' });
+  assert.equal(ed.cmd, 'message_edit'); assert.equal(ed.message.edited, true); assert.equal(ed.message.content, 'edited'); assert.equal(ed.message.reactions, undefined);
+  assert.equal((await jake.ask({ cmd: 'message_edit', channel: general.name, id: sent.message.id, content: 'not mine' })).val, "You don't have permission to do that.");
+  await owner.put(`/api/v1/messages/${sent.message.id}/pin`);
+  assert.equal((await mist.wait('message_pin')).pinned, true);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_pinned', channel: general.name })).messages.map(m => m.id), [sent.message.id]);
+  assert.match((await mist.ask({ cmd: 'message_pin', channel: general.name, id: back.id })).val, /permission/);
+  const extra = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'away with it' });
+  assert.equal((await mist.ask({ cmd: 'message_delete', channel: general.name, id: extra.message.id })).cmd, 'message_delete');
+  assert.ok(await jake.wait(p => p.cmd === 'message_delete' && p.id === extra.message.id));
+  await gone(mist); await gone(jake);
+});
+
+test('reading: history both ways from a message, one message, search, pings, unread', async () => {
+  const mist = await join(MIST), ids = [];
+  for (let i = 0; i < 6; i++) ids.push((await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: `line ${i}` })).body.message.id);
+  const h = await mist.ask({ cmd: 'messages_get', channel: general.name, start: 0, limit: 3 });
+  assert.deepEqual(h.val.map(m => m.content), ['line 3', 'line 4', 'line 5']); assert.equal(h.at_end, true); assert.equal(h.at_start, false);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: ids[3], limit: 2 })).val.map(m => m.content), ['line 1', 'line 2']);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: 3, limit: 2 })).val.map(m => m.content), ['line 1', 'line 2']);
+  const around = await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds: { above: 1, below: 1 } });
+  assert.deepEqual(around.messages.map(m => m.content), ['line 1', 'line 2', 'line 3']);
+  assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: ids[0] })).message.content, 'line 0');
+  assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: '999999' })).val, 'Message not found');
+  assert.deepEqual((await mist.ask({ cmd: 'messages_batch', channel: general.name, ids: [ids[0], '999999', ids[1]] })).messages.length, 2);
+  const s = await mist.ask({ cmd: 'messages_search', channel: general.name, query: 'line', filters: { from: [`olive~${config.domain()}`] }, offset: 0 });
+  assert.equal(s.total, 6); assert.equal(s.results[0].content, 'line 5'); assert.equal(s.query, 'line');
+  assert.equal((await mist.ask({ cmd: 'messages_search', channel: general.name, query: 'line', filters: { from: ['nobody-here'] } })).total, 0);
+  assert.ok((await mist.ask({ cmd: 'pings_get' })).messages.some(m => m.content === 'hello there' && m.channel === general.name));
+  assert.ok((await mist.ask({ cmd: 'unreads_get' })).unreads[general.name].unread_count >= 6);
+  await mist.ask({ cmd: 'unreads_ack', channel: general.name, message_id: ids[5] });
+  assert.equal((await mist.ask({ cmd: 'unreads_get' })).unreads[general.name].unread_count, 0);
+  assert.match((await mist.ask({ cmd: 'thread_create', channel: general.name })).val, /^Unknown command/);
+  assert.equal((await mist.ask({ cmd: 'constructor' })).val, 'Unknown command: constructor');
+  const ping = await mist.ask({ cmd: 'ping', sent_at: 5 });
+  assert.equal(ping.sent_at, 5); assert.ok(Math.abs(ping.server_sent_at - Date.now() / 1000) < 5);
+  await gone(mist);
+});
+
+test('channels nobody may see stay unseen, in lists, history, events and by id', async () => {
+  const secret = (await owner.post(api1('/channels'), { name: 'staff-room' })).body.channel;
+  const every = (await owner.get(api1(''))).body.roles.find(r => r.is_default);
+  const put = await owner.put(`/api/v1/channels/${secret.cid}/perms`, { overwrites: [{ rid: every.rid, allow: 0, deny: require('../src/perms').P.VIEW }] });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const mist = await join(MIST);
+  assert.ok(!mist.ready.channels.some(c => c.name === 'staff-room'));
+  const m = (await owner.post(`/api/v1/channels/${secret.cid}/messages`, { message: 'psst' })).body.message;
+  const after = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'in the open' })).body.message;
+
+  await mist.wait(p => p.cmd === 'message_new' && p.message.id === after.id);
+  assert.ok(!mist.got.some(p => JSON.stringify(p).includes('psst')));
+  assert.equal((await mist.ask({ cmd: 'messages_get', channel: 'staff-room' })).val, 'Channel not found');
+  assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: m.id })).val, 'Message not found');
+  for (const cmd of ['reaction_add', 'message_delete', 'message_edit', 'message_pin']) assert.equal((await mist.ask({ cmd, channel: general.name, id: m.id, emoji: '🔥', content: 'x' })).val, 'Message not found');
+  assert.equal((await mist.ask({ cmd: 'messages_search', query: 'psst' })).total, 0);
+  // and nothing of another server by its ids
+  const other = (await owner.post('/api/v1/servers', { name: 'Elsewhere', join_policy: 'open' })).body, far = (await owner.post(`/api/v1/channels/${other.channels[0].cid}/messages`, { message: 'far away' })).body.message;
+  const there = await join(MIST, {}, `${host}/oc/${other.server.slug}`);
+  assert.equal((await mist.ask({ cmd: 'message_delete', channel: general.name, id: far.id })).val, 'Message not found');
+  const n = mist.got.length;
+  const far2 = (await owner.post(`/api/v1/channels/${other.channels[0].cid}/messages`, { message: 'only there' })).body.message;
+  await there.wait(p => p.cmd === 'message_new' && p.message.id === far2.id);
+  assert.ok(!mist.got.slice(n).some(p => p.cmd === 'message_new'));
+  await gone(mist); await gone(there);
+});
+
+test('people: the list, statuses, invisible, typing, roles, nicknames, a new name', async () => {
+  const mist = await join(MIST), jake = await join(JAKE), name = 'olive~' + config.domain();
+  const users = (await mist.ask({ cmd: 'users_list' })).users, by = n => users.find(u => u.username === n);
+  assert.deepEqual([by('Mist').status.status, by('jake').status.status, by(name).status.status], ['online', 'online', 'online']);
+  assert.deepEqual(by(name).roles, ['owner', 'user']);
+  await settle(2200); // (who is here is told after two seconds)
+  await jake.ask({ cmd: 'status_set', status: 'dnd', text: 'busy' });
+  const st = await mist.wait('user_status');
+  assert.deepEqual([st.username, st.status], ['jake', { status: 'dnd', text: 'busy' }]);
+  await jake.ask({ cmd: 'status_set', status: 'invisible' });
+  assert.equal((await mist.wait('user_disconnect')).username, 'jake');
+  assert.ok(await ember.waitFor(f => f.type === 'chat_presence' && f.user_id === `${JAKE}@rotur.dev` && f.presence === 'offline'));
+  assert.equal((await mist.ask({ cmd: 'status_get', user: 'jake' })).status.status, 'offline');
+  await jake.ask({ cmd: 'status_set', status: 'online' });
+  assert.equal((await mist.wait(p => p.cmd === 'user_connect' && p.user.username === 'jake')).user.status.status, 'online');
+  const t = await jake.ask({ cmd: 'typing', channel: general.name, sent_at: 1 });
+  assert.equal(t.user, 'jake'); assert.equal(t.sent_at, 1);
+  assert.equal((await mist.wait('typing')).user, 'jake');
+  assert.ok(await ember.waitFor(f => f.type === 'chat_typing' && f.user_id === `${JAKE}@rotur.dev`));
+  ember.send({ type: 'chat_typing', channel: general.cid });
+  assert.equal((await mist.wait(p => p.cmd === 'typing' && p.user === name)).duration, 6000);
+  const role = (await owner.post(api1('/roles'), { name: 'Regulars', color: '#ff8800' })).body.role;
+  await owner.put(api1(`/members/${encodeURIComponent(`${JAKE}@rotur.dev`)}/roles/${role.rid}`));
+  assert.deepEqual((await mist.wait(p => p.cmd === 'user_roles_set' && p.roles.includes('Regulars'))).user, 'jake');
+  assert.equal((await mist.wait(p => p.cmd === 'roles_list' && p.roles.Regulars)).roles.Regulars.color, '#ff8800');
+  const nick = await jake.ask({ cmd: 'user_update', user: 'jake', updates: { nickname: 'Jakey' } });
+  assert.equal(nick.updates.nickname, 'Jakey', JSON.stringify(nick));
+  assert.ok(await mist.wait(p => p.cmd === 'user_update' && p.nickname === 'Jakey'));
+  assert.match((await mist.ask({ cmd: 'user_update', user: 'jake', updates: { nickname: 'x' } })).val, /permission/);
+  USERS[JAKE].username = 'jakob';
+  const second = await join(JAKE);
+  assert.equal(second.ready.user.username, 'jakob');
+  assert.ok(await mist.wait(p => p.cmd === 'user_join' && p.user.username === 'jakob'));
+  USERS[JAKE].username = 'jake';
+  await gone(mist); await gone(jake); await gone(second);
+});
+
+test('files: uploaded with the connection, and only by somebody in the server', async () => {
+  const mist = await join(MIST);
+  const up = async (token, name, text) => { const fd = new FormData(); if (token) fd.append('local_upload_token', token); fd.append('channel', general.name); fd.append('file', new Blob([text], { type: 'text/plain' }), name); return api(base).raw('POST', `/oc/${cove.slug}/attachments/upload`, fd); };
+  assert.equal((await up('wrong', 'a.txt', 'hi')).status, 401);
+  const r = await up(mist.ready.local_upload_token, 'a.txt', 'hi there');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.attachment.name, 'a.txt'); assert.equal(r.body.attachment.mime_type, 'text/plain');
+  const m = await mist.ask({ cmd: 'message_new', channel: general.name, content: '', attachments: [{ id: r.body.attachment.id }] });
+  assert.equal(m.cmd, 'message_new', JSON.stringify(m)); assert.equal(m.message.attachments[0].url, r.body.attachment.url);
+  assert.equal(await (await fetch(r.body.attachment.url)).text(), 'hi there');
+  await gone(mist);
+});
+
+test('joining: password, invite, request and list, with the reasons their app knows', async () => {
+  const policy = async (join_policy, more = {}) => { const r = await owner.patch(api1(''), { join_policy, ...more }); if (r.status !== 200) assert.fail(JSON.stringify(r.body)); };
+  const st = await owner.patch(api1('/settings'), { join_password: 'open sesame' });
+  assert.equal(st.status, 200, JSON.stringify(st.body));
+  await policy('password');
+  const c = await connect();
+  assert.deepEqual(c.hello.access_control, { mode: 'password', has_password: true });
+  assert.equal((await c.auth(SAM)).reason, 'password_required');
+  assert.equal((await c.auth(SAM, { server_password: 'no' })).reason, 'password_incorrect');
+  assert.equal((await c.auth(SAM, { server_password: 'open sesame' })).cmd, 'ready');
+  assert.equal((await c.ask({ cmd: 'user_leave' })).username, 'sam');
+  await c.closed;
+  // left: the old session doesn't bring them back in
+  const d = await connect();
+  assert.ok(!(await owner.get(api1('/members'))).body.members.some(m => /^sam@/.test(m.username)));
+  await policy('invite');
+  assert.equal((await d.auth(SAM)).reason, 'invite_required');
+  assert.equal((await d.auth(SAM, { invite_code: 'NOPE1234' })).reason, 'invite_invalid');
+  const inv = (await owner.post(api1('/invites'), {})).body, code = (inv.invite || inv).code;
+  assert.equal((await api(base).get(`/oc/${cove.slug}/invite/${code}/check`)).body.valid, true);
+  assert.equal((await api(base).get(`/oc/${cove.slug}/invite/zzzzzzzz/check`)).body.valid, false);
+  assert.equal((await d.auth(SAM, { invite_code: code.toUpperCase() })).cmd, 'ready'); // (their app writes codes in capitals)
+  await d.ask({ cmd: 'user_leave' }); await d.closed;
+  await policy('allowlist');
+  const e = await connect();
+  assert.equal((await e.auth(SAM)).reason, 'not_whitelisted');
+  await policy('request');
+  assert.equal((await e.auth(SAM)).reason, 'application_required');
+  const ap = await e.ask({ cmd: 'application_submit', message: 'let me in' });
+  assert.equal(ap.status, 'pending', JSON.stringify(ap));
+  assert.equal((await e.auth(SAM)).reason, 'application_pending');
+  const n = e.got.length;
+  assert.equal((await owner.get(api1('/requests'))).body.requests[0].message, 'let me in');
+  assert.equal((await owner.post(api1(`/requests/${encodeURIComponent(`${SAM}@rotur.dev`)}/accept`))).status, 200);
+  assert.equal((await e.wait('ready', n)).user.username, 'sam');
+  await gone(e);
+  await policy('open');
+});
+
+test('moderation from both sides: timeouts, kicks, bans, reports', async () => {
+  const role = (await owner.post(api1('/roles'), { name: 'Mods', permissions: require('../src/perms').P.KICK | require('../src/perms').P.BAN })).body.role;
+  await owner.put(api1(`/members/${encodeURIComponent(`${MIST}@rotur.dev`)}/roles/${role.rid}`));
+  const mist = await join(MIST), sam = await join(SAM);
+  assert.ok((await mist.ask({ cmd: 'roles_list' })).roles.Mods.permissions.includes('manage_users'));
+  assert.equal((await mist.ask({ cmd: 'user_timeout', user: 'sam', timeout: 60 })).timeout, 60);
+  assert.ok((await sam.wait('rate_limit')).length > 50000);
+  assert.match((await sam.ask({ cmd: 'message_new', channel: general.name, content: 'hm' })).val, /^You are timed out/);
+  await mist.ask({ cmd: 'user_timeout', user: 'sam', timeout: 0 });
+  assert.equal((await sam.wait(p => p.cmd === 'rate_limit' && p.length === 0)).length, 0);
+  assert.match((await sam.ask({ cmd: 'user_kick', user: 'Mist' })).val, /permission/);
+  const bad = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'report me' });
+  assert.equal((await sam.ask({ cmd: 'report_create', target_type: 'message', target_id: bad.message.id, reason: 'why not', destination: 'owner' })).report.status, 'open');
+  assert.equal((await owner.get(api1('/reports'))).body.reports[0].reason, 'why not');
+  assert.equal((await mist.ask({ cmd: 'user_kick', user: 'sam' })).kicked, true);
+  assert.equal((await sam.wait('auth_error')).reason, 'kicked');
+  await sam.closed;
+  // their app reconnects with the session it has: that isn't a way back in
+  const back = await connect();
+  back.send({ cmd: 'auth', session: sam.ready.session_token });
+  assert.equal((await back.wait('auth_error')).reason, 'session_expired');
+  const sam2 = await join(SAM);
+  assert.equal((await mist.ask({ cmd: 'user_ban', user: 'sam' })).banned, true);
+  assert.equal((await sam2.wait('auth_error')).reason, 'banned');
+  assert.deepEqual((await mist.ask({ cmd: 'users_banned' })).users, ['sam']);
+  assert.equal((await back.auth(SAM)).reason, 'banned');
+  assert.equal((await mist.ask({ cmd: 'user_unban', user: 'sam' })).unbanned, true);
+  assert.equal((await back.auth(SAM)).cmd, 'ready');
+  await gone(back); await gone(mist);
+});
+
+test('emojis, channels and the name change over there while they look', async () => {
+  const mist = await join(MIST);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const fd = new FormData(); fd.append('name', 'wave'); fd.append('file', new Blob([png], { type: 'image/png' }), 'wave.png');
+  const e = await owner.raw('POST', api1('/emojis'), fd);
+  assert.equal(e.status, 200, JSON.stringify(e.body));
+  const id = Object.keys((await mist.wait('emoji_list')).emojis)[0], eid = e.body.emoji.eid;
+  assert.equal(id, String(parseInt(eid.slice(1), 16))); // (their app only shows ids that are numbers)
+  const pic = await fetch(`${base}/emojis/oc/${cove.slug}/${id}`);
+  assert.equal(pic.status, 200); assert.match(pic.headers.get('content-type'), /^image\//);
+  const address = `${host}/oc/${cove.slug}`, m = await mist.ask({ cmd: 'message_new', channel: general.name, content: `<emoji:${address}/${id}> hi` });
+  assert.equal(m.message.content, `<emoji:${host}/${id}> hi`); // (and only a bare host)
+  assert.equal((await fetch(`${base}/emojis/${id}`)).status, 200);
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.message.id)).message.body, `<:wave:${eid}> hi`);
+  assert.equal((await mist.ask({ cmd: 'reaction_add', channel: general.name, id: m.message.id, emoji: `<emoji:${host}/${id}>` })).emoji, `<emoji:${host}/${id}>`);
+  const sd = new FormData(); sd.append('name', 'hug'); sd.append('file', new Blob([png], { type: 'image/png' }), 'hug.png');
+  sticker = (await owner.raw('POST', api1('/stickers'), sd)).body.sticker.tid;
+  const n = mist.got.length;
+  await owner.post(api1('/channels'), { name: 'brand-new' });
+  assert.ok((await mist.wait('channels_get', n)).val.some(c => c.name === 'brand-new'));
+  await owner.patch(api1(''), { name: 'Testing Cove' });
+  assert.equal((await mist.wait('server_update')).name, 'Testing Cove');
+  await gone(mist);
+});
+
+test('a name of its own for every server, and no other name counts', async () => {
+  config.update({ originchats: { host: 'oc-{slug}.example.test' } });
+  assert.equal((await owner.get(api1(''))).body.server.originchats.address, `oc-${cove.slug}.example.test`);
+  const c = await connect(host, { headers: { Host: `oc-${cove.slug}.example.test` } });
+  assert.ok(c.key.startsWith(`originChats-http://oc-${cove.slug}.example.test-`));
+  c.ready = await c.auth(MIST);
+  assert.equal(c.ready.cmd, 'ready');
+  const sid = Object.keys((await c.ask({ cmd: 'sticker_list' })).stickers)[0], m = await c.ask({ cmd: 'message_new', channel: general.name, content: `<sticker:oc-${cove.slug}.example.test/${sid}>` });
+  assert.equal(m.message.content, `<sticker:oc-${cove.slug}.example.test/${sid}>`);
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.message.id)).message.sticker.tid, sticker);
+  // pictures go out with the server's own address (their app can't load the others) and are what they were in here
+  const at = `http://oc-${cove.slug}.example.test`, pub = new URL(config.publicUrl()).origin;
+  const said = `${pub}/uploads/a/b.png and https://cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`;
+  const pic = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: said })).body.message;
+  const there = (await c.wait(p => p.cmd === 'message_new' && p.message.id === pic.id)).message;
+  assert.equal(there.content, `${at}/uploads/a/b.png and ${at}/picture/cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`);
+  const back = await c.ask({ cmd: 'message_new', channel: general.name, content: there.content });
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === back.message.id)).message.body, said);
+  const get = path => new Promise((ok, no) => http.get(`http://${host}${path}`, { headers: { Host: `oc-${cove.slug}.example.test` } }, r => { r.resume(); ok([r.statusCode, r.headers.location]); }).on('error', no));
+  assert.deepEqual(await get('/picture/cdn.nookara.cc/uploads/x/y.gif'), [302, 'https://cdn.nookara.cc/uploads/x/y.gif']);
+  for (const p of ['/picture/evil.test/uploads/x.gif', '/picture/cdn.nookara.cc.evil.test/uploads/x.gif', '/picture/s-me.nookara.cc/uploads/x.gif', '/picture/nookara.cc/login']) assert.equal((await get(p))[0], 404, p);
+  // people from elsewhere are called their plain name in its lists
+  const olive = (await c.ask({ cmd: 'users_list' })).users.find(u => /^olive~/.test(u.username));
+  assert.equal(olive.nickname, 'olive');
+  // ... and have a profile their app may read: it asks Rotur for everybody who isn't `cracked`
+  assert.equal(olive.cracked, true);
+  assert.ok(olive.profile.startsWith(`${at}/profile/`), olive.profile);
+  await owner.patch('/api/v1/me/profile', { bio: 'I grow **trees**', pronouns: 'she/her' });
+  const card = await new Promise((ok, no) => http.get(`http://${host}${olive.profile.slice(at.length)}`, { headers: { Host: `oc-${cove.slug}.example.test` } }, r => { let b = ''; r.on('data', d => { b += d; }).on('end', () => ok(JSON.parse(b))); }).on('error', no));
+  assert.deepEqual([card.username, card.display_name, card.bio, card.pronouns], [olive.username, 'olive', 'I grow **trees**', 'she/her']);
+  assert.equal((await get(`${olive.profile.slice(at.length, -1)}${olive.profile.endsWith('A') ? 'B' : 'A'}`))[0], 404);
+  assert.deepEqual([c.ready.user.cracked, c.ready.user.profile], [false, undefined]);
+  await gone(c);
+  // a server of somebody else that passes connections on to here gets no key for its own address
+  assert.equal(await fails(connect(host, { headers: { Host: `oc-${cove.slug}.evil.test` } })) !== null, true);
+  assert.equal(await fails(connect(`${host}/oc/${cove.slug}`, { headers: { Host: 'evil.test' } })) !== null, true);
+  config.update({ originchats: { host: '' } });
+});
+
+test('whoever may not be here any more is out', async () => {
+  const mist = await join(MIST), other = await connect();
+  await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'none', list: [] } } });
+  mist.send({ cmd: 'users_list' });
+  assert.equal((await mist.wait('auth_error')).reason, 'session_expired');
+  await mist.closed;
+  assert.ok(!(await other.auth(MIST)).channels);
+  assert.equal(await fails(connect()), '404');
+  await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'inherit', list: [] } } });
+  const back = await join(MIST);
+  config.update({ originchats: { enabled: false } });
+  assert.equal(await back.closed, 1008);
+  assert.equal(await fails(connect()), '404');
+  await settle(20);
+  assert.equal(X.conns.size, 0);
+});

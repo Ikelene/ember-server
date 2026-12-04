@@ -196,6 +196,7 @@ function serverView(c, snap, me) {
     invite: role ? c.invite_code : undefined, invite_url: role ? require('./invite-page').codeUrl(c.invite_code) : undefined, // every member can invite people
     join_policy: c.join_policy, allow_signing: (config.mode() === 'nookara' || config.nookaraIdentity()), // signing: always allowed in nookara mode, never required
     upload_ceiling_mb: uploadCeiling(c), ...(me ? { my_upload_max_mb: effectiveUploadMax(c, snap, me) } : {}),
+    ...(isMember ? require('./originchats').viewOf(c) : {}), // originchats: { address } while originChats' people may come in (§21)
     allow_uploads: !!c.allow_uploads, upload_max_mb: Math.min(validUploadMax(c.upload_max_mb) ?? uploadCeiling(c), uploadCeiling(c)), listed: !!c.listed, instance: instanceOrigin(),
   };
 }
