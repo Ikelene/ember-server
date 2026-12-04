@@ -52,6 +52,7 @@ test('it comes with the server and works like a channel', async () => {
   assert.equal((await seen(eve, post.cid)).post.joined, false);
   assert.equal((await eve.a.post(`/api/v1/channels/${post.cid}/messages`, { message: 'me too' })).status, 200);
   assert.deepEqual((await bob.a.get(`/api/v1/channels/${post.cid}/messages`)).body.messages.map(m => m.body), ['help me', 'me too']);
+  assert.equal((await eve.a.get(`/api/v1/channels/${post.cid}`)).body.channel.forum, forum.cid);
   const p = await seen(eve, post.cid);
   assert.equal(p.post.count, 2); assert.equal(p.post.joined, true); assert.equal(p.can_post, true);
   const l = (await eve.a.get(`/api/v1/channels/${forum.cid}/posts?q=brok&tag=${forum.tags[0].id}`)).body;
@@ -85,6 +86,7 @@ test('who can\'t see the forum can\'t see its posts', async () => {
   assert.equal(await seen(eve, post.cid), undefined);
   assert.equal((await eve.a.get(`/api/v1/channels/${post.cid}/messages`)).status, 404);
   assert.equal((await eve.a.get(`/api/v1/channels/${forum.cid}/posts`)).status, 404);
+  assert.equal((await eve.a.get(`/api/v1/channels/${post.cid}`)).status, 404);
   const n = wb.frames.length;
   await alice.a.post(`/api/v1/channels/${post.cid}/messages`, { message: 'secret' });
   await new Promise(x => setTimeout(x, 100));

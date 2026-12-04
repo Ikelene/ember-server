@@ -87,6 +87,9 @@ function list(cid, me, { before, q, tag } = {}) {
   return { posts: rows.slice(0, PAGE).map(r => fullView(snap, r, me)), more: rows.length > PAGE };
 }
 
+// a channel by itself: for a post that isn't in the server's list any more
+function one(cid, me) { const { ch, snap } = C.findChannel(cid, me); return fullView(snap, ch, me); }
+
 // ---------- writing ----------
 const tagIds = (forum, raw) => { const have = tagsOf(forum); return [...new Set((Array.isArray(raw) ? raw : []).map(String))].filter(id => have.some(t => t.id === id)).slice(0, MAX_POST_TAGS); };
 const postName = v => clean(v, NAME_MAX);
@@ -159,4 +162,4 @@ function botFields(ch) {
   return { owner_id: p.by ? String(p.by) : null, applied_tags: p.tags || [], thread_metadata: { archived: false, locked: !!ch.locked, auto_archive_duration: 10080, archive_timestamp: new Date(ch.created_at).toISOString() } };
 }
 
-module.exports = { tagsOf, cleanTags, postFields, listed, mine, list, create, updatePost, deletePost, botFields, canCreate, isMod, _makeLimit: makeLimit };
+module.exports = { tagsOf, cleanTags, postFields, listed, mine, list, one, create, updatePost, deletePost, botFields, canCreate, isMod, _makeLimit: makeLimit };

@@ -105,6 +105,7 @@ function register(app) {
   app.post(v1('/servers/:sid/channels'), req => ({ channel: C.createChannel(req.params.sid, req.user, req.body) }));
   app.patch(v1('/channels/:cid'), req => ({ channel: C.updateChannel(req.params.cid, req.user, req.body) }));
   app.delete(v1('/channels/:cid'), req => { C.deleteChannel(req.params.cid, req.user); });
+  app.get(v1('/channels/:cid'), req => ({ channel: F.one(req.params.cid, req.user) }));
   // a forum's posts (PROTOCOL §6.8); a post is a channel, so PATCH / DELETE /channels/:cid are its edit and delete
   app.get(v1('/channels/:cid/posts'), req => F.list(req.params.cid, req.user, req.query));
   app.post(v1('/channels/:cid/posts'), req => F.create(req.params.cid, req.user, req.body || {}, { scopes: req.scopes, origin: req.headers.origin, ua: req.headers['user-agent'] }));

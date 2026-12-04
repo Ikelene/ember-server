@@ -1279,6 +1279,7 @@ Not all of them: the pinned ones, the 30 with the newest messages, and the ones 
 | Route | Who | |
 | --- | --- | --- |
 | `GET /channels/:cid/posts?before=&q=&tag=` | can view the forum | `{ posts, more }`, newest activity first, 30 at a time. `before` = the `last_message_id` of the last one you have, `q` searches titles, `tag` is a tag id |
+| `GET /channels/:cid` | can view it | `{ channel }`, for a post that didn't come with the server |
 | `POST /channels/:cid/posts { name, message, tags?, attachments?, sticker? }` | Send messages in the forum; in a `locked` forum only Manage messages | `{ cid, channel, message }`. A post starts with its first message (`empty_message`, `name_required`). 10 per 10 minutes (`429`), 5 tags, 10000 posts per forum (`too_many_posts`). AutoMod reads the title too |
 | `PATCH /channels/:cid { name?, tags?, pinned?, locked? }` on a post | its author: title and tags, while it isn't locked. Manage messages or Manage channels in the forum: everything | `{ channel }` |
 | `DELETE /channels/:cid` on a post | its author, or a moderator as above | |
@@ -1945,7 +1946,7 @@ Routes (Manage channels, CloudLink channels only, else `400 not_a_cloudlink_brid
 
 A `dynamic` channel is drawn by a **plugin**: a program that runs somewhere else and connects to this homeserver. The plugin says what the channel looks like as a tree of parts ("Ember UI"), and the same channel can be a page with inputs and buttons one moment and a chat the next. Everyone who has it open sees the change at once.
 
-It is data, never HTML. A client draws the parts with its own controls, so a client without a web view needs no HTML parser, and a plugin can't put a script or a tracker in someone's client. Ember Link (Minecraft) is one of these plugins; nothing in this section is special to it except 18.9.
+It is data, never HTML. A client draws the parts with its own controls, so a client without a web view needs no HTML parser, and a plugin can't run anything in someone's client. (Pictures are loaded from where the plugin says, like the ones in webhook embeds; clients may load them through a proxy of their own.) Ember Link (Minecraft) is one of these plugins; nothing in this section is special to it except 18.9.
 
 `features.dynamic_ui` is the version of the parts list (now `1`). Clients skip a part they don't know and draw what is in it when it has `children`.
 
