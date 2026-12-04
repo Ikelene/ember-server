@@ -28,7 +28,7 @@ function view(ch, snap, user) {
       { type: 'heading', text: 'Connect a plugin', level: 1 },
       { type: 'text', tone: 'muted', text: 'A plugin decides what this channel looks like: a chat from somewhere else, a live status, a form. Only people who can manage the server see this page.' },
       ...(here.length ? [{ type: 'card', title: 'In this server already', icon: 'plug', children: [{ type: 'list', id: '$use', items: here.map(p => item({ ...p, pairing_tag: null })), confirm: sure }] }] : []),
-      { type: 'card', title: 'Add another one', icon: 'plus', children: [
+      { type: 'card', title: here.length ? 'Add another one' : 'Link a plugin', icon: 'plus', children: [
         { type: 'text', text: '1. Tell the plugin where this homeserver is. With Ember Link, type this in the Minecraft server console:' },
         { type: 'code', text: `${GAME_CMD} server ${url}`, copy: true },
         { type: 'text', tone: 'muted', size: 'small', text: `Any other plugin asks for the address itself: ${url}` },
