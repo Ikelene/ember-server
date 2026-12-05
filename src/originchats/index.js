@@ -16,13 +16,15 @@ const takes = c => on() && c.kind === 'server' && require('../rotur').allowed() 
 
 // ---------- addresses ----------
 const publicUrl = () => new URL(config.publicUrl());
-const addresses = slug => {
-  const tpl = config.get().originchats.host, path = `${publicUrl().host}/oc/${slug}`;
-  return tpl ? [tpl.replace('{slug}', slug), path] : [path];
+// A server's address has its id in it, which never changes. The slug works in its place too ({slug} is what the setting calls it):
+// the first links had it, and people have those servers added
+const addresses = name => {
+  const tpl = config.get().originchats.host, path = `${publicUrl().host}/oc/${name}`;
+  return tpl ? [tpl.replace('{slug}', name), path] : [path];
 };
-const viewOf = c => (takes(c) ? { originchats: { address: addresses(c.slug)[0] } } : {});
+const viewOf = c => (takes(c) ? { originchats: { address: addresses(c.sid)[0] } } : {});
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// a request -> { slug, address, other, base, publicHost, path } when it came to a server's address, else null.
+// a request -> { slug (or id), address, names (every address of that server), base, publicHost, path } when it came to a server's address, else null.
 // Only the names this homeserver goes by count: the sign-in key says the address, and one made for somebody else's address would
 // let them sign in here as whoever signs in there
 function placeOf(req, pathname) {
@@ -32,9 +34,11 @@ function placeOf(req, pathname) {
   const a = !m && !p && host === pub.host ? /^\/(emojis|stickers)\/oc\/([a-z0-9-]{1,40})(\/[^/]+)$/i.exec(pathname) : null; // (how their app asks for a picture when the address has a path)
   if (!m && !p && !a) return null;
   const slug = (m ? m[1] : p ? p[1] : a[2]).toLowerCase(), address = m ? host : `${host}/oc/${slug}`;
-  return { slug, address, other: addresses(slug).find(x => x !== address) || address, base: `${pub.protocol}//${address}`, publicHost: pub.host, path: (m ? pathname : p ? p[2] : `/${a[1]}${a[3]}`) || '/' };
+  const c = communityAt({ slug });
+  return { slug, address, names: c ? [...addresses(c.sid), ...addresses(c.slug)] : [address], base: `${pub.protocol}//${address}`, publicHost: pub.host, path: (m ? pathname : p ? p[2] : `/${a[1]}${a[3]}`) || '/' };
 }
-const communityAt = place => db.get("SELECT * FROM communities WHERE kind = 'server' AND (slug = ? OR sid = ?)", place.slug, place.slug) || null;
+// (the id first: a slug can be made to look like another server's id)
+const communityAt = place => db.get("SELECT * FROM communities WHERE kind = 'server' AND sid = ?", place.slug) || db.get("SELECT * FROM communities WHERE kind = 'server' AND slug = ?", place.slug) || null;
 
 // ---------- what the connections share ----------
 const conns = new Map(); // community id -> Set<Conn>

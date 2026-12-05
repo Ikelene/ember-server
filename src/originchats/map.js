@@ -203,7 +203,7 @@ class Space {
       .replace(/<@([^&!>\s][^>\s]*)>/g, (all, id) => { const p = principalOf(id); return p && auth.userByPrincipal(p) ? `<@${p}>` : all; }));
     return { body, sticker: null };
   }
-  mine(where, place) { return where.toLowerCase() === place.address || (place.address !== where.toLowerCase() && where.toLowerCase() === place.other); }
+  mine(where, place) { return where.toLowerCase() === place.address || place.names.includes(where.toLowerCase()); }
   emojiIn({ where, id }, place) {
     const w = where.toLowerCase(), eid = idOfNumber('e', id), e = eid && this.emojis.get(eid);
     if (e && (this.mine(w, place) || w === place.publicHost)) return `<${e.animated ? 'a' : ''}:${e.name}:${e.eid}>`;

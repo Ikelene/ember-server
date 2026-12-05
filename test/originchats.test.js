@@ -90,7 +90,8 @@ test('off until an admin turns it on; then every server that lets others in has 
   assert.throws(() => config.update({ originchats: { enabled: 'yes' } }), /invalid_originchats/);
   assert.throws(() => config.update({ originchats: { host: 'example.com' } }), /invalid_originchats_host/);
   config.update({ originchats: { enabled: true } });
-  assert.deepEqual((await owner.get(api1(''))).body.server.originchats, { address: `${host}/oc/${cove.slug}` });
+  assert.deepEqual((await owner.get(api1(''))).body.server.originchats, { address: `${host}/oc/${cove.sid}` });
+  assert.equal((await api(base).get(`/oc/${cove.sid}/info`)).body.server.name, 'Test Cove'); // (the slug works as well: below)
   const info = await api(base).get(`/oc/${cove.slug}/info`);
   assert.equal(info.status, 200);
   assert.equal(info.body.server.name, 'Test Cove');
@@ -367,7 +368,16 @@ test('emojis, channels and the name change over there while they look', async ()
 
 test('a name of its own for every server, and no other name counts', async () => {
   config.update({ originchats: { host: 'oc-{slug}.example.test' } });
-  assert.equal((await owner.get(api1(''))).body.server.originchats.address, `oc-${cove.slug}.example.test`);
+  assert.equal((await owner.get(api1(''))).body.server.originchats.address, `oc-${cove.sid}.example.test`);
+  // by its id, also when another server's slug looks like that id
+  const fake = (await owner.post('/api/v1/servers', { name: 'Fake', slug: cove.sid })).body.server;
+  assert.equal(fake.slug, cove.sid);
+  const byId = await connect(host, { headers: { Host: `oc-${cove.sid}.example.test` } });
+  assert.ok(byId.key.startsWith(`originChats-http://oc-${cove.sid}.example.test-`));
+  assert.equal((await byId.auth(MIST)).cmd, 'ready');
+  const bySlug = `<sticker:oc-${cove.slug}.example.test/${Object.keys((await byId.ask({ cmd: 'sticker_list' })).stickers)[0]}>`; // (copied from someone who has it by the other name)
+  assert.match((await byId.ask({ cmd: 'message_new', channel: general.name, content: bySlug })).message.content, new RegExp(`^<sticker:oc-${cove.sid}\\.`));
+  await gone(byId);
   const c = await connect(host, { headers: { Host: `oc-${cove.slug}.example.test` } });
   assert.ok(c.key.startsWith(`originChats-http://oc-${cove.slug}.example.test-`));
   c.ready = await c.auth(MIST);
