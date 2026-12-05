@@ -250,7 +250,7 @@ class Space {
     out.content = this.textOut(subject, place);
     if (m.sticker) out.content = m.sticker.deleted ? 'A sticker that was deleted' : this.stickers.has(m.sticker.tid) && !place.address.includes('/') ? `<sticker:${place.address}/${numberOf(m.sticker.tid)}>` : m.sticker.url;
     if (m.edited_at) { out.edited = true; out.edited_at = sec(m.edited_at); }
-    if (m.reply_to) out.reply_to = { id: String(m.reply_to), ...(m.reply?.author ? { user: nameOf(m.reply.author) } : {}) };
+    if (m.reply_to) out.reply_to = { id: String(m.reply_to), ...(m.reply?.author ? { user: nameOf(m.reply.author) } : {}), ...(typeof m.reply?.body === 'string' ? { preview: this.textOut(m.reply.body, place).slice(0, 40) } : {}) };
     if (m.attachments?.length) out.attachments = m.attachments.map(attachmentOut);
     const embeds = (m.embeds || []).map(embedOut).filter(Boolean);
     if (embeds.length || live) out.embeds = embeds;
