@@ -308,7 +308,7 @@ function textIn(content, reply = null) {
   let t = String(content?.body || '').slice(0, 8000);
   if (reply) {
     const { quote, rest } = splitReply(t);
-    t = reply === 'quote' && quote ? `> ${quote.who ? `**${quote.who}** ` : ''}${snippet(quote.text || '(a picture)')}\n${rest}` : rest;
+    t = reply === 'quote' && quote ? `> ${quote.who ? `**${quote.who}** ` : ''}${snippet(quote.text || '(Attachment)')}\n${rest}` : rest;
   }
   if (content?.msgtype === 'm.emote') t = `*${t}*`;
   return quiet(t);
@@ -489,7 +489,7 @@ async function outbound(link, ctx, msg) {
   if (msg.reply) {
     const m = db.get('SELECT ext_message_id FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.reply.id), P);
     if (m) relates = { 'm.in_reply_to': { event_id: m.ext_message_id } };
-    else quote = `${msg.reply.author?.display_name || msg.reply.author?.username || 'Ember'}: ${snippet(msg.reply.body || '(a picture)')}`;
+    else quote = `${msg.reply.author?.display_name || msg.reply.author?.username || 'Ember'}: ${snippet(msg.reply.body || '(Attachment)')}`;
   }
   const sent = await send(bot, link.ext_channel_id, { ...contentOf(name, text, quote), ...(relates ? { 'm.relates_to': relates } : {}) });
   if (sent?.event_id) ids.push(sent.event_id);

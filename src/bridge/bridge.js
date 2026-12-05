@@ -447,7 +447,7 @@ async function inbound(p, d) {
     if (m) replyTo = m.message_id;
     else if (d.referenced_message) {
       const r = d.referenced_message;
-      body = `> **${r.member?.nick || r.author?.global_name || r.author?.username || 'someone'}** ${snippet(await textIn(link, r) || '(a picture)')}\n${body}`;
+      body = `> **${r.member?.nick || r.author?.global_name || r.author?.username || 'someone'}** ${snippet(await textIn(link, r) || '(Attachment)')}\n${body}`;
     }
   }
   const embeds = W().cleanEmbeds((d.embeds || []).filter(e => e && (e.type === 'rich' || !e.type)).slice(0, 5));
@@ -501,7 +501,7 @@ async function outbound(link, ctx, msg) {
   if (msg.reply) {
     const m = db.get('SELECT ext_message_id FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.reply.id), link.platform);
     const who = msg.reply.author?.username || 'Ember';
-    text = `> **${who}** ${snippet(msg.reply.body || '(a picture)')}${m ? ` [jump](<${PL.platform(link.platform).jump(link.guild_id, link.ext_channel_id, m.ext_message_id)}>)` : ''}\n${text}`;
+    text = `> **${who}** ${snippet(msg.reply.body || '(Attachment)')}${m ? ` [jump](<${PL.platform(link.platform).jump(link.guild_id, link.ext_channel_id, m.ext_message_id)}>)` : ''}\n${text}`;
   }
   // files kept on this homeserver go over as files (10 at most, 100 MB at most each); over the platform's limit they go as links
   const all = [...(msg.attachments || []), ...extras];
