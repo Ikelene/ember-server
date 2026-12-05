@@ -74,6 +74,15 @@ const DO = {
     for (const id of list(p.ids, 50)) { try { got.push(s.message(x.view(id, ch, s), x.me, x.place)); } catch (e) { if (!e.code) throw e; } }
     return { channel: s.channelNames.get(ch.id), messages: got };
   },
+  // the messages that answer this one (their app asks before it lets anyone reply)
+  message_replies: (x, p, s) => {
+    const ch = x.channel(p, s), id = String(p.id ?? ''), got = [];
+    x.view(id, ch, s);
+    for (const r of db.all('SELECT id FROM messages WHERE channel_id = ? AND reply_to = ? ORDER BY id LIMIT 100', ch.id, Number(id))) {
+      try { got.push(s.message(x.view(String(r.id), ch, s), x.me, x.place)); } catch (e) { if (!e.code) throw e; }
+    }
+    return { channel: s.channelNames.get(ch.id), val: got };
+  },
   messages_pinned: (x, p, s) => { const ch = x.channel(p, s); return { channel: s.channelNames.get(ch.id), messages: M().pins(ch.cid, x.me).messages.map(m => s.message(m, x.me, x.place)) }; },
   messages_search: (x, p, s) => {
     const ch = p.channel ? x.channel(p, s) : null, f = p.filters && typeof p.filters === 'object' ? p.filters : {}, extra = [];

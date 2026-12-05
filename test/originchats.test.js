@@ -147,6 +147,15 @@ test('messages both ways: the answer is the event, and ids, names and replies ma
   const back = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'hello there', reply_to: sent.message.id })).body.message;
   const got = await mist.wait(p => p.cmd === 'message_new' && p.message.id === back.id);
   assert.equal(got.message.user, `olive~${config.domain()}`); assert.equal(got.message.reply_to.id, sent.message.id); assert.equal(got.message.pings.you, true);
+  assert.equal(got.message.reply_to.preview, sent.message.content.slice(0, 40));
+  // and from their app, a reply to that: they ask for message_replies first, or their app won't reply
+  const caps = (await mist.ask({ cmd: 'capabilities' })).val;
+  assert.ok(caps.includes('message_replies'));
+  const answer = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'hi back', reply_to: back.id, request_id: 'r2' });
+  assert.equal(answer.message.reply_to.id, back.id);
+  assert.equal((await ember.waitFor(m => m.type === 'chat_message' && m.message.id === answer.message.id)).message.reply_to, back.id);
+  const replies = await mist.ask({ cmd: 'message_replies', channel: general.name, id: back.id });
+  assert.equal(replies.channel, general.name); assert.deepEqual(replies.val.map(m => m.id), [answer.message.id]);
   // reactions, edits, pins, deletes
   const re = await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.message.id, emoji: '🔥' });
   assert.equal(re.cmd, 'reaction_add'); assert.equal(re.from, 'jake');
