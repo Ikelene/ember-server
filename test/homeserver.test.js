@@ -270,6 +270,14 @@ test('bots: can_add_to covers every server you manage; managers handle their own
   assert.deepEqual((await bob.a.get('/api/v1/bots')).body.bots.map(b => b.username), ['bobbot']);
   assert.equal((await bob.a.patch('/api/v1/bots/' + own.body.bot.id, { description: 'hello' })).status, 200);
   assert.deepEqual((await alice.a.get('/api/v1/bots')).body.bots.map(b => b.username), ['helper', 'bobbot']);
+  // a server's Bots page: only the bots in that server (and your own that are in no server), not the whole homeserver's
+  const page = async (who, sid) => (await who.a.get('/api/v1/bots?sid=' + sid)).body.bots.map(b => [b.username, b.in_server]);
+  assert.deepEqual(await page(alice, A.sid), [['helper', true]]);
+  assert.deepEqual(await page(alice, A2.sid), []); // helper is in A, bobbot is bob's and in no server
+  const loose = await alice.a.post('/api/v1/bots', { name: 'loosebot', sid: A2.sid });
+  assert.equal(loose.status, 200);
+  assert.deepEqual(await page(alice, A2.sid), [['loosebot', false]]);
+  assert.equal((await alice.a.del('/api/v1/bots/' + loose.body.bot.id)).status, 200);
   assert.equal((await alice.a.del(S(A2.sid))).status, 200);
 });
 
