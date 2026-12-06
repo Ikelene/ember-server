@@ -66,7 +66,16 @@ function own(me, ref) {
 // the manage page lists only bots created on this server; gallery bots (gallery_id set) are managed from Nookara, never here
 const mine = (me, sid) => {
   guard(me, sid);
-  const rows = managesAll(me) ? db.all('SELECT user_id FROM bots WHERE gallery_id IS NULL ORDER BY user_id') : db.all('SELECT user_id FROM bots WHERE gallery_id IS NULL AND owner_id = ? ORDER BY user_id', me.id);
+  let rows = managesAll(me) ? db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL ORDER BY user_id') : db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL AND owner_id = ? ORDER BY user_id', me.id);
+  // a server's Bots page (sid): the bots in that server, and my own bots that are in no server yet (to add them). Not every
+  // bot of the homeserver: one homeserver holds many servers, and another server's bots don't belong on this page.
+  const cid = sid ? limitCid(sid) : null;
+  if (cid != null) {
+    const inHere = new Set(db.all('SELECT user_id FROM members WHERE community_id = ?', cid).map(m => m.user_id));
+    const inAny = new Set(db.all('SELECT DISTINCT m.user_id FROM members m JOIN bots b ON b.user_id = m.user_id').map(m => m.user_id));
+    rows = rows.filter(r => inHere.has(r.user_id) || (Number(r.owner_id) === Number(me.id) && !inAny.has(r.user_id)));
+    return { bots: rows.map(r => ({ ...view(botRow(r.user_id)), in_server: inHere.has(r.user_id) })), max: maxBots(cid), used: managed.botCount(cid) };
+  }
   return { bots: rows.map(r => view(botRow(r.user_id))), max: maxBots(limitCid(sid)), used: managed.botCount(sid ? limitCid(sid) : null) };
 };
 function checkName(name, exceptId = 0) {
