@@ -26,6 +26,10 @@ const MATRIX = 'matrix';
 const ZW = '\u200b';
 const RETENTION = 60 * 24 * 3600 * 1000; // id map rows live 60 days
 const TEXTISH = [0, 5]; // text, announcement
+const FORUMS = [15, 16]; // Discord forum + media channels: each post is a thread (bridged to a forum here, its posts to threads)
+const THREADS = [10, 11, 12]; // announcement / public / private thread
+const FORUM_PLATFORMS = ['discord'];
+const extKind = t => (TEXTISH.includes(t) ? 'text' : FORUMS.includes(t) ? 'forum' : 'voice');
 const origin = () => normalizeOrigin(config.publicUrl());
 
 // ---------------------------------------------------------------- gateway clients (one per configured platform)
@@ -117,6 +121,25 @@ async function saveSettings(patch = {}) {
 const LINK_SQL = `SELECT bc.*, bg.platform, bg.guild_id, bg.community_id, bg.enabled FROM bridge_channels bc JOIN bridge_guilds bg ON bg.id = bc.bridge_id`;
 const linkByExt = (p, extCh) => { store.ensure(); return db.get(`${LINK_SQL} WHERE bg.platform = ? AND bc.ext_channel_id = ?`, p, String(extCh)); };
 const linksOfChannel = channelId => { store.ensure(); return db.all(`${LINK_SQL} WHERE bc.channel_id = ?`, Number(channelId)); };
+// a forum post here <-> a thread in the linked Discord forum (bridge_threads). Such a link looks like a channel link whose
+// channel is the post and whose ext channel is the thread; forum_channel_id / forum_ext_id point at the forum link (its webhook)
+const THREAD_SQL = `SELECT bt.post_id, bt.ext_thread_id, bc.*, bg.platform, bg.guild_id, bg.community_id, bg.enabled FROM bridge_threads bt
+  JOIN bridge_guilds bg ON bg.id = bt.bridge_id JOIN channels post ON post.id = bt.post_id JOIN bridge_channels bc ON bc.bridge_id = bt.bridge_id AND bc.channel_id = post.parent_id`;
+const asThread = (r, post = r?.post_id, thread = r?.ext_thread_id) => r && { ...r, forum_channel_id: r.channel_id, forum_ext_id: r.ext_channel_id, channel_id: Number(post), ext_channel_id: thread ? String(thread) : null, thread_id: thread ? String(thread) : null };
+const threadByExt = (p, ext) => { store.ensure(); return asThread(db.get(`${THREAD_SQL} WHERE bg.platform = ? AND bt.ext_thread_id = ?`, p, String(ext))); };
+const linkIn = (p, ext) => linkByExt(p, ext) || threadByExt(p, ext);
+// the links of a channel here; for a forum post, its forum's links as thread links (thread_id null: no thread yet, the next message makes it)
+function linksFor(ch) {
+  if (ch?.parent_id == null) return linksOfChannel(ch.id);
+  return linksOfChannel(ch.parent_id).filter(l => FORUM_PLATFORMS.includes(l.platform)).map(l => {
+    const t = db.get('SELECT ext_thread_id FROM bridge_threads WHERE post_id = ? AND bridge_id = ?', ch.id, l.bridge_id);
+    return asThread(l, ch.id, t?.ext_thread_id);
+  });
+}
+const pair = (postId, bridgeId, thread) => db.run('INSERT OR REPLACE INTO bridge_threads (post_id, bridge_id, ext_thread_id, created_at) VALUES (?, ?, ?, ?)', Number(postId), bridgeId, String(thread), now());
+// the forum link's webhook (a thread link posts through its forum's)
+const hookRow = link => db.get('SELECT hook_id, hook_token FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', link.forum_channel_id ?? link.channel_id, link.bridge_id);
+const inThread = link => (link.thread_id ? `thread_id=${link.thread_id}` : '');
 const isOurHook = hookId => { store.ensure(); return !!db.get('SELECT 1 FROM bridge_channels WHERE hook_id = ?', String(hookId)); };
 // channel view tag: [{ platform, name }] for the channel header (communities.channelView)
 function channelTag(channelId) {
@@ -319,7 +342,7 @@ function emitTyping(t, on) {
 }
 // who: { platform, name, avatar }; lasts: how long their side shows it for without hearing more (ms)
 function typingStart(p, ext, uid, who, lasts) {
-  const link = linkByExt(p, ext);
+  const link = linkIn(p, ext);
   if (!link || !link.enabled || !who?.name) return;
   const key = `${p}:${ext}:${uid}`;
   const old = typers.get(key);
@@ -345,7 +368,7 @@ function typingStop(p, ext, uid) {
 const botIdOf = p => String(clients.get(p)?.user?.id || selfUser.get(p)?.user?.id || '');
 const extMembers = new Map(); // `${p}:${guild}:${user}` -> { at, v } (a TYPING_START that names nobody)
 async function typingIn(p, d) {
-  const link = linkByExt(p, d.channel_id);
+  const link = linkIn(p, d.channel_id);
   if (!link || !link.enabled) return;
   const uid = String(d.user_id || d.member?.user?.id || '');
   if (!uid || uid === botIdOf(p)) return; // (the bot types over there for people here)
@@ -368,8 +391,8 @@ async function typingIn(p, d) {
 const typedOut = new Map(); // `${channel id}:${platform}` -> when
 function onTyping(ch, on = true) {
   if (!require('../managed').allows('bridges') || ch.type === 'voice') return;
-  for (const link of linksOfChannel(ch.id)) {
-    if (!link.enabled || !configured(link.platform, link.community_id)) continue;
+  for (const link of linksFor(ch)) {
+    if (!link.enabled || !configured(link.platform, link.community_id) || !link.ext_channel_id) continue;
     if (link.platform === MATRIX) { MX().typingOut(link, on); continue; }
     const k = `${ch.id}:${link.platform}`, t = Date.now();
     if (!on || t - (typedOut.get(k) || 0) < 8000) continue;
@@ -383,6 +406,8 @@ function onEvent(p, t, d) {
   if (!PL.IDS.includes(p) || !d) return;
   if (/^(GUILD_|PRESENCE_)/.test(t)) MB().onDispatch(p, t, d); // bridged members (members.js)
   if (/^GUILD_(MEMBER|MEMBERS_)|^PRESENCE_/.test(t)) return;
+  if (t === 'GUILD_CREATE' && Array.isArray(d.threads)) d.threads.forEach(x => noteThread(p, { ...x, guild_id: d.id }));
+  if (/^THREAD_/.test(t)) return onThread(p, t, d);
   if (/^(GUILD_|VOICE_)/.test(t)) { if (p === 'discord') VB().onDispatch(t, d); return; } // voice links (voice-bridge.js)
   if (t === 'TYPING_START') { typingIn(p, d).catch(e => console.error('[bridge] typing', e.message)); return; }
   const key = `in:${p}:${d.channel_id}`;
@@ -394,7 +419,7 @@ function onEvent(p, t, d) {
   if (t === 'MESSAGE_UPDATE') {
     return enqueue(key, async () => {
       if (d.content === undefined) return;
-      const link = linkByExt(p, d.channel_id);
+      const link = linkIn(p, d.channel_id);
       const m = db.get('SELECT message_id FROM bridge_msgs WHERE ext_message_id = ? AND platform = ? AND outbound = 0', String(d.id), p);
       if (!link || !m) return;
       let atts = []; try { atts = JSON.parse(db.get('SELECT attachments FROM messages WHERE id = ?', m.message_id)?.attachments || '[]'); } catch { /* none */ }
@@ -412,11 +437,11 @@ function onEvent(p, t, d) {
   }
 }
 async function inbound(p, d) {
-  const link = linkByExt(p, d.channel_id);
-  if (!link || !link.enabled) return;
   if (d.webhook_id && isOurHook(d.webhook_id)) return; // our own posts from here
   if (recentOut.has(String(d.id))) return;
   if (![0, 19, 20].includes(Number(d.type ?? 0))) return; // normal messages, replies, slash command replies
+  const link = linkIn(p, d.channel_id) || await threadLink(p, d);
+  if (!link || !link.enabled) return;
   const ch = db.get('SELECT * FROM channels WHERE id = ?', link.channel_id);
   const c = ch && db.get('SELECT * FROM communities WHERE id = ?', ch.community_id);
   if (!c) return;
@@ -462,14 +487,14 @@ const hookName = s => String(s || '').replace(/discord|clyde/gi, '').trim().slic
 const absUrl = u => (!u ? undefined : /^https?:/i.test(u) ? u : `${origin()}${u.startsWith('/') ? '' : '/'}${u}`);
 async function ensureHook(link) {
   if (link.hook_id && link.hook_token) return link;
-  const h = await PL.rest(link.platform, 'POST', `/channels/${link.ext_channel_id}/webhooks`, { name: 'Ember bridge' });
-  db.run('UPDATE bridge_channels SET hook_id = ?, hook_token = ? WHERE channel_id = ? AND bridge_id = ?', String(h.id), String(h.token), link.channel_id, link.bridge_id);
+  const h = await PL.rest(link.platform, 'POST', `/channels/${link.forum_ext_id ?? link.ext_channel_id}/webhooks`, { name: 'Ember bridge' });
+  db.run('UPDATE bridge_channels SET hook_id = ?, hook_token = ? WHERE channel_id = ? AND bridge_id = ?', String(h.id), String(h.token), link.forum_channel_id ?? link.channel_id, link.bridge_id);
   link.hook_id = String(h.id); link.hook_token = String(h.token);
   return link;
 }
 // files: [{ a, local }] uploaded with the message (multipart); none: plain JSON
 async function execHook(link, payload, files = []) {
-  const route = `/webhooks/${link.hook_id}/${link.hook_token}?wait=true`;
+  const route = `/webhooks/${link.hook_id}/${link.hook_token}?wait=true${link.thread_id ? `&thread_id=${link.thread_id}` : ''}`;
   if (!files.length) return PL.rest(link.platform, 'POST', route, payload, { auth: false });
   const fs = require('fs');
   const form = new FormData();
@@ -484,15 +509,17 @@ const tooBig = e => e.status === 413 || (e.status === 400 && /40005|too large|en
 // (for a bridged message) the platform it came from
 function onPost(msg, ctx, meta) {
   if (meta.system || meta.webhook) return;
-  const links = linksOfChannel(ctx.ch.id);
+  if (ctx.ch.type === 'voice' || ctx.ch.type === 'forum') return; // a voice link carries the voice only (voice-bridge.js); a forum has no messages of its own
+  const links = linksFor(ctx.ch);
   if (!links.length) return;
-  if (ctx.ch.type === 'voice') return; // a voice link carries the voice only (voice-bridge.js)
   for (const link of links) {
     if (!link.enabled || link.platform === meta.bridged || !configured(link.platform, link.community_id)) continue;
-    enqueue(`out:${ctx.ch.id}:${link.platform}`, () => (link.platform === MATRIX ? MX().outbound(link, ctx, msg) : outbound(link, ctx, msg)));
+    // (a post's link is read again in the queue: the message before this one may have just made its thread)
+    enqueue(`out:${ctx.ch.id}:${link.platform}`, () => (link.platform === MATRIX ? MX().outbound(link, ctx, msg) : outbound(link.forum_channel_id ? linksFor(ctx.ch).find(l => l.bridge_id === link.bridge_id) || link : link, ctx, msg)));
   }
 }
 async function outbound(link, ctx, msg) {
+  if (link.forum_channel_id) Object.assign(link, hookRow(link) || {}); // (the forum's webhook)
   await ensureHook(link);
   const extras = [];
   let text = await textOut(link, require('../polls').plain(msg), ctx.c.id, extras);
@@ -508,9 +535,11 @@ async function outbound(link, ctx, msg) {
   const files = all.map(x => ({ a: x, local: x?.url && !x.expired ? MX().localFile(x, 100 << 20) : null })).filter(x => x.local).slice(0, 10);
   const linked = list => { let t = text; for (const x of all) if (x?.url && !list.some(f => f.a === x)) t += `\n${absUrl(x.url)}`; return t.length > 2000 ? `${t.slice(0, 1990)}...` : t; };
   const a = msg.author || {};
+  // a post here with no thread over there yet: this message starts one, titled and tagged like the post
+  const opener = link.forum_channel_id && !link.thread_id ? { thread_name: clean(ctx.ch.name, 100) || 'Post', applied_tags: await extTags(link, ctx.ch) } : null;
   const payloadOf = list => ({
     content: linked(list), username: hookName(a.display_name || a.username), avatar_url: absUrl(a.pfp) || absUrl(config.get().icon_url) || undefined,
-    allowed_mentions: { parse: [] }, embeds: msg.embeds?.length ? msg.embeds.slice(0, 10) : undefined,
+    allowed_mentions: { parse: [] }, embeds: msg.embeds?.length ? msg.embeds.slice(0, 10) : undefined, ...(opener || {}),
   });
   if (!payloadOf([]).content.trim() && !msg.embeds?.length && !files.length) return;
   const post = async list => {
@@ -521,42 +550,144 @@ async function outbound(link, ctx, msg) {
   };
   let sent;
   try { sent = await post(files); } catch (e) {
-    if (e.status !== 404 && e.status !== 401) throw e;
-    link.hook_id = null; link.hook_token = null; // the webhook was deleted over there: make a new one
-    await ensureHook(link);
-    sent = await post(files);
+    if (link.thread_id && /10003|Unknown Channel/i.test(e.message)) return reopen(link, ctx, msg); // the thread was deleted over there
+    if (link.thread_id && /50083|archived/i.test(e.message)) { // an archived thread: open it again (the bot needs Manage threads), once
+      await PL.rest(link.platform, 'PATCH', `/channels/${link.thread_id}`, { archived: false }).catch(() => {});
+      sent = await post(files);
+    } else {
+      if (e.status !== 404 && e.status !== 401) throw e;
+      link.hook_id = null; link.hook_token = null; // the webhook was deleted over there: make a new one
+      await ensureHook(link);
+      sent = await post(files);
+    }
   }
   if (sent?.id) {
     rememberOut(sent.id);
-    db.run('INSERT OR IGNORE INTO bridge_msgs (message_id, platform, ext_message_id, ext_channel_id, outbound, created_at) VALUES (?, ?, ?, ?, 1, ?)', Number(msg.id), link.platform, String(sent.id), link.ext_channel_id, now());
+    if (opener && sent.channel_id) pair(ctx.ch.id, link.bridge_id, sent.channel_id);
+    db.run('INSERT OR IGNORE INTO bridge_msgs (message_id, platform, ext_message_id, ext_channel_id, outbound, created_at) VALUES (?, ?, ?, ?, 1, ?)', Number(msg.id), link.platform, String(sent.id), String((opener && sent.channel_id) || link.ext_channel_id), now());
   }
 }
 // messages.onEdit / onDelete: edits / deletes here go over too (deleting someone's Discord message needs Manage messages there)
 function onEdit(msg, ctx) {
-  for (const link of linksOfChannel(ctx.ch.id)) {
+  for (const link of linksFor(ctx.ch)) {
     if (!configured(link.platform, link.community_id)) continue;
     if (link.platform === MATRIX) { enqueue(`out:${ctx.ch.id}:${MATRIX}`, () => MX().editOut(link, ctx, msg)); continue; }
     enqueue(`out:${ctx.ch.id}:${link.platform}`, async () => {
       const m = db.get('SELECT ext_message_id, outbound FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(msg.id), link.platform);
-      const fresh = db.get('SELECT hook_id, hook_token FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', link.channel_id, link.bridge_id);
+      const fresh = hookRow(link);
       if (!m || !m.outbound || !fresh?.hook_id) return;
-      await PL.rest(link.platform, 'PATCH', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}`, { content: (await textOut(link, require('../polls').plain(msg), ctx.c.id)).slice(0, 2000), allowed_mentions: { parse: [] } }, { auth: false });
+      await PL.rest(link.platform, 'PATCH', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}${link.thread_id ? `?${inThread(link)}` : ''}`, { content: (await textOut(link, require('../polls').plain(msg), ctx.c.id)).slice(0, 2000), allowed_mentions: { parse: [] } }, { auth: false });
     });
   }
 }
 function onDelete({ id, ch }) {
-  for (const link of linksOfChannel(ch.id)) {
+  for (const link of linksFor(ch)) {
     if (!configured(link.platform, link.community_id)) continue;
     if (link.platform === MATRIX) { enqueue(`out:${ch.id}:${MATRIX}`, () => MX().deleteOut(link, id)); continue; }
     enqueue(`out:${ch.id}:${link.platform}`, async () => {
-      const m = db.get('SELECT ext_message_id, outbound FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(id), link.platform);
+      const m = db.get('SELECT ext_message_id, ext_channel_id, outbound FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(id), link.platform);
       if (!m) return;
       db.run('DELETE FROM bridge_msgs WHERE message_id = ? AND platform = ?', Number(id), link.platform);
-      const fresh = db.get('SELECT hook_id, hook_token FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', link.channel_id, link.bridge_id);
-      if (m.outbound && fresh?.hook_id) await PL.rest(link.platform, 'DELETE', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}`, null, { auth: false }).catch(() => {});
-      else await PL.rest(link.platform, 'DELETE', `/channels/${link.ext_channel_id}/messages/${m.ext_message_id}`).catch(() => {});
+      const fresh = hookRow(link);
+      if (m.outbound && fresh?.hook_id) await PL.rest(link.platform, 'DELETE', `/webhooks/${fresh.hook_id}/${fresh.hook_token}/messages/${m.ext_message_id}${link.thread_id ? `?${inThread(link)}` : ''}`, null, { auth: false }).catch(() => {});
+      else await PL.rest(link.platform, 'DELETE', `/channels/${m.ext_channel_id || link.ext_channel_id}/messages/${m.ext_message_id}`).catch(() => {});
     });
   }
+}
+
+// ---------------------------------------------------------------- forums: Discord threads <-> posts here
+// A Discord forum linked to a forum here: each thread there is a post here and the other way round, paired in bridge_threads
+// when the first message crosses (a thread's first message from there makes the post; a post's first message from here
+// makes the thread through the forum's webhook, `thread_name`). Threads under ordinary text channels have nothing to go
+// into here and stay over there. A thread deleted over there only unpairs (the post and what was said here stay); a post
+// deleted here leaves the thread there.
+const F = () => require('../forums');
+const threads = new Map(); // `${p}:${thread id}` -> { parent_id, name, applied_tags, locked } (from GUILD_CREATE / THREAD_* events)
+const notThread = new Map(); // `${p}:${channel id}` -> when we looked it up and it wasn't a thread
+function noteThread(p, x) {
+  if (!x?.id || !THREADS.includes(Number(x.type ?? 11))) return null;
+  const v = { parent_id: x.parent_id ? String(x.parent_id) : null, name: x.name || '', applied_tags: (x.applied_tags || []).map(String), locked: !!x.thread_metadata?.locked };
+  threads.set(`${p}:${x.id}`, v);
+  if (threads.size > 20000) threads.delete(threads.keys().next().value);
+  return v;
+}
+// what a channel id from a MESSAGE_CREATE is, when it isn't linked: a thread (asked once, only in a guild with a linked forum)
+async function threadInfo(p, chId, guildId) {
+  const k = `${p}:${chId}`;
+  if (threads.has(k)) return threads.get(k);
+  if (!FORUM_PLATFORMS.includes(p) || !guildId) return null;
+  const miss = notThread.get(k);
+  if (miss && Date.now() - miss < 600e3) return null;
+  store.ensure();
+  if (!db.get("SELECT 1 FROM bridge_channels bc JOIN bridge_guilds bg ON bg.id = bc.bridge_id JOIN channels ch ON ch.id = bc.channel_id WHERE bg.platform = ? AND bg.guild_id = ? AND ch.type = 'forum' LIMIT 1", p, String(guildId))) return null;
+  const x = await PL.rest(p, 'GET', `/channels/${chId}`).catch(() => null);
+  const v = x && THREADS.includes(Number(x.type)) ? noteThread(p, x) : null;
+  if (!v) { notThread.set(k, Date.now()); if (notThread.size > 20000) notThread.delete(notThread.keys().next().value); }
+  return v;
+}
+// a forum's tags over there: ids -> names (asked again once when one is new)
+async function tagNamesOf(p, gid, forumExt, ids) {
+  if (!ids?.length) return [];
+  for (const fresh of [false, true]) {
+    const f = (await guildThing(p, gid, 'channels', fresh).catch(() => [])).find(x => String(x.id) === String(forumExt));
+    const tags = f?.available_tags || [];
+    if (fresh || ids.every(id => tags.some(t => String(t.id) === id))) return tags.filter(t => ids.includes(String(t.id))).map(t => t.name);
+  }
+  return [];
+}
+// a post's tags here -> the ids of the same-named tags of the forum over there (undefined: none)
+async function extTags(link, post) {
+  const forum = db.get('SELECT * FROM channels WHERE id = ?', link.forum_channel_id);
+  let ids = []; try { ids = JSON.parse(post.post || '{}').tags || []; } catch { /* none */ }
+  const names = F().tagsOf(forum).filter(t => ids.includes(t.id)).map(t => t.name.toLowerCase());
+  if (!names.length) return undefined;
+  const f = (await guildThing(link.platform, link.guild_id, 'channels').catch(() => [])).find(x => String(x.id) === String(link.forum_ext_id));
+  const out = (f?.available_tags || []).filter(t => names.includes(String(t.name).toLowerCase())).map(t => String(t.id)).slice(0, 5);
+  return out.length ? out : undefined;
+}
+// a message in a thread nobody paired yet: a thread of a linked forum gets its post here
+async function threadLink(p, d) {
+  const info = await threadInfo(p, d.channel_id, d.guild_id);
+  if (!info?.parent_id) return null;
+  const forum = linkByExt(p, info.parent_id);
+  if (!forum || !forum.enabled) return null;
+  const fch = db.get('SELECT * FROM channels WHERE id = ?', forum.channel_id);
+  if (fch?.type !== 'forum') return null; // (a thread under a text channel: nothing to put it in here)
+  const again = threadByExt(p, d.channel_id);
+  if (again) return again;
+  const c = db.get('SELECT * FROM communities WHERE id = ?', fch.community_id);
+  if (!c) return null;
+  const row = F().createBridged(fch, c, { name: info.name, tagNames: await tagNamesOf(p, forum.guild_id, info.parent_id, info.applied_tags) });
+  pair(row.id, forum.bridge_id, d.channel_id);
+  return threadByExt(p, d.channel_id);
+}
+function onThread(p, t, d) {
+  if (t === 'THREAD_LIST_SYNC') { (d.threads || []).forEach(x => noteThread(p, x)); return; }
+  if (t === 'THREAD_DELETE') { threads.delete(`${p}:${d.id}`); store.ensure(); db.run('DELETE FROM bridge_threads WHERE ext_thread_id = ? AND bridge_id IN (SELECT id FROM bridge_guilds WHERE platform = ?)', String(d.id), p); return; }
+  if (t !== 'THREAD_CREATE' && t !== 'THREAD_UPDATE') return;
+  const info = noteThread(p, d);
+  if (t !== 'THREAD_UPDATE' || !info) return;
+  enqueue(`in:${p}:${d.id}`, async () => { // renamed / locked / retagged over there
+    const link = threadByExt(p, d.id);
+    if (!link || !link.enabled) return;
+    F().updateBridged(link.channel_id, { name: info.name, locked: info.locked, tagNames: d.applied_tags ? await tagNamesOf(p, link.guild_id, link.forum_ext_id, info.applied_tags) : undefined });
+  });
+}
+// a post here renamed / locked / retagged (forums.onPostChange): its thread too (the bot needs Manage threads over there)
+function onPostChange(row) {
+  for (const link of linksFor(row)) {
+    if (!link.thread_id || !link.enabled || !configured(link.platform, link.community_id)) continue;
+    enqueue(`out:${row.id}:${link.platform}`, async () => {
+      const tags = await extTags(link, row);
+      await PL.rest(link.platform, 'PATCH', `/channels/${link.thread_id}`, { name: clean(row.name, 100) || 'Post', locked: !!row.locked, ...(tags ? { applied_tags: tags } : {}) })
+        .catch(e => console.error('[bridge] thread update', e.message));
+    });
+  }
+}
+// the thread went away over there: this message starts a new one
+function reopen(link, ctx, msg) {
+  db.run('DELETE FROM bridge_threads WHERE post_id = ? AND bridge_id = ?', ctx.ch.id, link.bridge_id);
+  return outbound({ ...link, thread_id: null, ext_channel_id: null }, ctx, msg);
 }
 
 // ---------------------------------------------------------------- settings routes' logic (Manage server)
@@ -607,15 +738,15 @@ async function status(me, sid) {
       try {
         const chans = await guildThing(b.platform, b.guild_id, 'channels', true);
         const cats = new Map(chans.filter(x => x.type === 4).map(x => [String(x.id), x.name]));
-        const voiceOk = b.platform === 'discord';
-        ext = chans.filter(x => TEXTISH.includes(x.type) || (voiceOk && VB().VOICE_TYPES.includes(x.type))).sort((x, y) => x.position - y.position)
-          .map(x => ({ id: String(x.id), name: x.name, category: cats.get(String(x.parent_id)) || '', kind: TEXTISH.includes(x.type) ? 'text' : 'voice' }));
+        const voiceOk = b.platform === 'discord', forumOk = FORUM_PLATFORMS.includes(b.platform);
+        ext = chans.filter(x => TEXTISH.includes(x.type) || (voiceOk && VB().VOICE_TYPES.includes(x.type)) || (forumOk && FORUMS.includes(x.type))).sort((x, y) => x.position - y.position)
+          .map(x => ({ id: String(x.id), name: x.name, category: cats.get(String(x.parent_id)) || '', kind: extKind(x.type) }));
       } catch (e) { problem = e.status === 404 || e.status === 403 ? 'bot_not_in_server' : 'unreachable'; }
     }
     return {
       platform: b.platform, platform_name: platformName(b.platform), guild_id: b.guild_id, guild_name: b.guild_name, enabled: !!b.enabled, problem, ...MB().switches(b),
       members: b.platform === MATRIX ? 'on' : MB().state(b.platform),
-      links: links.map(l => ({ cid: l.cid, ext_channel_id: l.ext_channel_id, ext_name: l.ext_name, hook: !!l.hook_id, kind: l.type === 'voice' ? 'voice' : 'text' })),
+      links: links.map(l => ({ cid: l.cid, ext_channel_id: l.ext_channel_id, ext_name: l.ext_name, hook: !!l.hook_id, kind: l.type === 'voice' ? 'voice' : l.type === 'forum' ? 'forum' : 'text' })),
       ext_channels: ext,
     };
   }));
@@ -653,8 +784,8 @@ async function link(me, sid, p, gid, automap = true) {
   CL().spend(c.id, p, gid);
   if (automap) { // same name (lowercase, letters and digits only) = linked
     const all = await guildThing(p, gid, 'channels', true).catch(() => []);
-    for (const ch of snap.channels.filter(x => (x.type || 'text') === 'text' || (p === 'discord' && x.type === 'voice'))) {
-      const kinds = ch.type === 'voice' ? VB().VOICE_TYPES : TEXTISH;
+    for (const ch of snap.channels.filter(x => (x.type || 'text') === 'text' || (p === 'discord' && x.type === 'voice') || (FORUM_PLATFORMS.includes(p) && x.type === 'forum'))) {
+      const kinds = ch.type === 'voice' ? VB().VOICE_TYPES : ch.type === 'forum' ? FORUMS : TEXTISH;
       const m = all.find(x => kinds.includes(x.type) && norm(x.name) === norm(ch.name));
       if (m && !linkByExt(p, m.id)) db.run('INSERT OR IGNORE INTO bridge_channels (channel_id, bridge_id, ext_channel_id, ext_name) VALUES (?, ?, ?, ?)', ch.id, id, String(m.id), clean(m.name, 100));
     }
@@ -707,6 +838,8 @@ async function setChannel(me, sid, cid, p, extId) {
   if (ch.community_id !== c.id) throw err('channel_not_found', 404);
   const old = db.get('SELECT * FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', ch.id, b.id);
   if (old?.hook_id && String(old.ext_channel_id) !== String(extId || '') && configured(b.platform)) await PL.rest(b.platform, 'DELETE', `/webhooks/${old.hook_id}/${old.hook_token}`, null, { auth: false }).catch(() => {});
+  // a forum linked somewhere else (or not at all): its posts' threads belonged to the old one
+  if (old && String(old.ext_channel_id) !== String(extId || '') && ch.type === 'forum') db.run('DELETE FROM bridge_threads WHERE bridge_id = ? AND post_id IN (SELECT id FROM channels WHERE parent_id = ?)', b.id, ch.id);
   if (!extId) db.run('DELETE FROM bridge_channels WHERE channel_id = ? AND bridge_id = ?', ch.id, b.id);
   else if (b.platform === MATRIX) {
     if (!configured(MATRIX, c.id)) throw err('bridge_not_set_up', 503);
@@ -720,13 +853,14 @@ async function setChannel(me, sid, cid, p, extId) {
     if (String(old?.ext_channel_id) !== x.id) db.run('REPLACE INTO bridge_channels (channel_id, bridge_id, ext_channel_id, ext_name) VALUES (?, ?, ?, ?)', ch.id, b.id, x.id, clean(x.name, 100));
   } else {
     needPlatform(b.platform);
-    const isVoice = ch.type === 'voice';
+    const isVoice = ch.type === 'voice', isForum = ch.type === 'forum';
     if (isVoice && b.platform !== 'discord') throw err('text_channels_only');
-    if (!isVoice && (ch.type || 'text') !== 'text') throw err('text_channels_only');
+    if (isForum && !FORUM_PLATFORMS.includes(b.platform)) throw err('forums_discord_only');
+    if (!isVoice && !isForum && (ch.type || 'text') !== 'text') throw err('text_channels_only');
     const chans = await guildThing(b.platform, b.guild_id, 'channels', true).catch(e => { throw err(e.status === 404 || e.status === 403 ? 'bot_not_in_server' : 'platform_unreachable', e.status === 404 ? 404 : 502); });
     const there = chans.find(y => String(y.id) === String(extId));
-    const x = there && (isVoice ? VB().VOICE_TYPES : TEXTISH).includes(there.type) ? there : null;
-    if (!x) throw there ? err(isVoice ? 'voice_channels_only' : 'text_channels_only') : err('channel_not_found', 404);
+    const x = there && (isVoice ? VB().VOICE_TYPES : isForum ? FORUMS : TEXTISH).includes(there.type) ? there : null;
+    if (!x) throw there ? err(isVoice ? 'voice_channels_only' : isForum ? 'forum_channels_only' : 'text_channels_only') : err('channel_not_found', 404);
     const taken = linkByExt(b.platform, x.id);
     if (taken && taken.channel_id !== ch.id) throw err('already_linked');
     if (String(old?.ext_channel_id) !== String(x.id)) db.run('REPLACE INTO bridge_channels (channel_id, bridge_id, ext_channel_id, ext_name) VALUES (?, ?, ?, ?)', ch.id, b.id, String(x.id), clean(x.name, 100));
@@ -752,7 +886,7 @@ let pruneTimer = null, unhook = [];
 function init() {
   store.ensure();
   const M_ = M();
-  unhook.forEach(f => f()); unhook = [M_.onPost(onPost), M_.onEdit(onEdit), M_.onDelete(onDelete)];
+  unhook.forEach(f => f()); unhook = [M_.onPost(onPost), M_.onEdit(onEdit), M_.onDelete(onDelete), F().onPostChange(onPostChange)];
   for (const p of PL.IDS) if (configured(p)) startClient(p);
   config.events.off('change', onConfig); config.events.on('change', onConfig);
   MX().init();
