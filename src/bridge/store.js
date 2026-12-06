@@ -17,6 +17,11 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS bridge_channels_ext ON bridge_channels(ext_channel_id);
   CREATE INDEX IF NOT EXISTS bridge_channels_hook ON bridge_channels(hook_id);
+  CREATE TABLE IF NOT EXISTS bridge_threads (
+    post_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, bridge_id INTEGER NOT NULL REFERENCES bridge_guilds(id) ON DELETE CASCADE,
+    ext_thread_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (post_id, bridge_id)
+  );
+  CREATE INDEX IF NOT EXISTS bridge_threads_ext ON bridge_threads(ext_thread_id);
   CREATE TABLE IF NOT EXISTS bridge_msgs (
     message_id INTEGER NOT NULL, platform TEXT NOT NULL, ext_message_id TEXT NOT NULL, ext_channel_id TEXT NOT NULL,
     outbound INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (message_id, platform)

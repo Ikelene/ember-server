@@ -124,6 +124,41 @@ async function create(cid, me, body = {}, opts = {}) {
   const s2 = C.snapOf(c);
   return { cid: row.cid, channel: fullView(s2, s2.channel(id), me), message: message_ };
 }
+// a post a bridge made (a thread in a linked Discord forum): it has no author here, its first message is the bridged one
+// the bridge posts right after. tagNames: the thread's tags by name, matched to this forum's (case aside)
+function createBridged(forum, c, { name, tagNames = [] } = {}) {
+  const have = tagsOf(forum), want = tagNames.map(t => String(t).toLowerCase());
+  const post = { tags: have.filter(t => want.includes(t.name.toLowerCase())).map(t => t.id).slice(0, MAX_POST_TAGS), bridged: true };
+  const id = Number(db.run("INSERT INTO channels (cid, community_id, name, topic, category, position, locked, icon, type, config, created_at, parent_id, post) VALUES (?, ?, ?, '', '', 0, 0, 'message-circle', 'text', '{}', ?, ?, ?)",
+    randId('c'), c.id, postName(name) || 'Untitled post', now(), forum.id, JSON.stringify(post)).lastInsertRowid);
+  for (const m of db.all('SELECT user_id FROM members WHERE community_id = ?', c.id)) db.run('INSERT OR IGNORE INTO read_state (user_id, channel_id, last_read_id) VALUES (?, ?, 0)', m.user_id, id);
+  const row = db.get('SELECT * FROM channels WHERE id = ?', id);
+  emitPost(c, row, true);
+  return row;
+}
+// the thread changed over there: title, locked, tags (by name). Changes from a bridge never go back out (no onPostChange)
+function updateBridged(postId, { name, locked, tagNames } = {}) {
+  const ch = db.get('SELECT * FROM channels WHERE id = ? AND parent_id IS NOT NULL', Number(postId));
+  const c = ch && db.get('SELECT * FROM communities WHERE id = ?', ch.community_id);
+  const forum = ch && db.get('SELECT * FROM channels WHERE id = ?', ch.parent_id);
+  if (!c || !forum) return false;
+  let changed = false;
+  const title = name != null ? postName(name) : '';
+  if (title && title !== ch.name) { db.run('UPDATE channels SET name = ? WHERE id = ?', title, ch.id); changed = true; }
+  if (locked != null && !!locked !== !!ch.locked) { db.run('UPDATE channels SET locked = ? WHERE id = ?', locked ? 1 : 0, ch.id); changed = true; }
+  if (Array.isArray(tagNames)) {
+    const p = json(ch.post), want = tagNames.map(t => String(t).toLowerCase());
+    const tags = tagsOf(forum).filter(t => want.includes(t.name.toLowerCase())).map(t => t.id).slice(0, MAX_POST_TAGS);
+    if (JSON.stringify(tags) !== JSON.stringify(p.tags || [])) { db.run('UPDATE channels SET post = ? WHERE id = ?', JSON.stringify({ ...p, tags }), ch.id); changed = true; }
+  }
+  if (changed) emitPost(c, db.get('SELECT * FROM channels WHERE id = ?', ch.id), false);
+  return changed;
+}
+// onPostChange(fn): fn(post row, { c, forum }) after someone here renames / locks / retags a post (bridges mirror it)
+const changeHooks = [];
+const onPostChange = fn => { changeHooks.push(fn); return () => { const i = changeHooks.indexOf(fn); if (i >= 0) changeHooks.splice(i, 1); }; };
+function postChanged(row, c, forum) { for (const fn of changeHooks) { try { const r = fn(row, { c, forum }); if (r?.catch) r.catch(e => console.error('[forums] onPostChange', e.message)); } catch (e) { console.error('[forums] onPostChange', e.message); } } }
+
 // its title and tags: whoever made it or a moderator; pinned and locked: moderators (PATCH /channels/:cid lands here for a post)
 function updatePost({ ch, c, snap }, me, body = {}) {
   const forum = snap.forumOf(ch), mod = isMod(snap, forum, me.id), p = json(ch.post);
@@ -141,7 +176,9 @@ function updatePost({ ch, c, snap }, me, body = {}) {
   if (body.pinned !== undefined) { if (body.pinned) next.pinned = true; else delete next.pinned; }
   if (JSON.stringify(next) !== JSON.stringify(p)) { db.run('UPDATE channels SET post = ? WHERE id = ?', JSON.stringify(next), ch.id); changed.push('post'); }
   if (changed.length) {
-    emitPost(c, db.get('SELECT * FROM channels WHERE id = ?', ch.id), false);
+    const row = db.get('SELECT * FROM channels WHERE id = ?', ch.id);
+    emitPost(c, row, false);
+    postChanged(row, c, forum);
     if (mod && p.by !== me.id) audit(c, me, 'channel_update', { target: { kind: 'channel', id: ch.cid, name: body.name ? postName(body.name) : ch.name }, details: { changed, forum: forum.name } });
   }
   const s2 = C.snapOf(c);
@@ -162,4 +199,4 @@ function botFields(ch) {
   return { owner_id: p.by ? String(p.by) : null, applied_tags: p.tags || [], thread_metadata: { archived: false, locked: !!ch.locked, auto_archive_duration: 10080, archive_timestamp: new Date(ch.created_at).toISOString() } };
 }
 
-module.exports = { tagsOf, cleanTags, postFields, listed, mine, list, one, create, updatePost, deletePost, botFields, canCreate, isMod, _makeLimit: makeLimit };
+module.exports = { tagsOf, cleanTags, postFields, listed, mine, list, one, create, createBridged, updateBridged, onPostChange, updatePost, deletePost, botFields, canCreate, isMod, _makeLimit: makeLimit };

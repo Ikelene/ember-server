@@ -1831,7 +1831,7 @@ Env fallbacks: `EMBER_DISCORD_TOKEN`, `EMBER_FLUXER_TOKEN` (used when the settin
 |---|---|
 | `GET /bridge/platforms` | `{ platforms: [ { id, name, ready, bot, invite, linked: true } ] }` (`invite` = the bot's OAuth add-to-server link). With `?sid=` (Manage server there) the Matrix entry is that server's bot (`own: true` when it brought one, 16.5) |
 | `GET /bridge/:platform/guilds` | `{ guilds: [ { id, name, icon } ] }` = the bot's servers (`/users/@me/guilds`) |
-| `GET /bridge/servers/:sid` | `{ bridges: [ { platform, platform_name, guild_id, guild_name, enabled, problem, links: [ { cid, ext_channel_id, ext_name, hook, kind } ], ext_channels: [ { id, name, category, kind } ] } ], bridge, links, ext_channels, voice_links }` (`kind`: `text` \| `voice`; Discord voice / stage channels are listed too; `voice_links` = this instance can run them, §16.4) (`bridge` / `links` / `ext_channels` = the first bridge, for old clients). `problem`: `bot_not_in_server`, `unreachable`, `bridge_not_set_up` |
+| `GET /bridge/servers/:sid` | `{ bridges: [ { platform, platform_name, guild_id, guild_name, enabled, problem, links: [ { cid, ext_channel_id, ext_name, hook, kind } ], ext_channels: [ { id, name, category, kind } ] } ], bridge, links, ext_channels, voice_links }` (`kind`: `text` \| `voice` \| `forum` (16.9); Discord voice / stage channels are listed too; `voice_links` = this instance can run them, §16.4) (`bridge` / `links` / `ext_channels` = the first bridge, for old clients). `problem`: `bot_not_in_server`, `unreachable`, `bridge_not_set_up` |
 | `PUT /bridge/servers/:sid { platform, guild_id, automap? }` | links the community to one server per platform (`already_bridged`, `guild_already_linked` 409, `guild_not_verified` 403, `bot_not_in_server` 404, `bridge_not_set_up` 503). `automap` (default true) links text channels whose names match after lower-casing and dropping everything but `a-z0-9` (`general` = `General`), and creates their webhooks right away |
 | `PATCH /bridge/servers/:sid { platform, enabled }` | pause / resume without losing the links |
 | `DELETE /bridge/servers/:sid { platform }` (or `?platform=`) | unlinks; the bridge webhooks over there are deleted |
@@ -1976,6 +1976,18 @@ The fields of `P`:
 - `chat_bridged_members_stale { server, platform }` means fetch the list again: a whole member chunk came in, or a switch changed.
 
 Bridged people are not members here. They have no roles or permissions, can't be DMed or mentioned, and get no Ember profile: clients show a small card with their name, picture, platform, status and a link to their profile over there.
+
+### 16.9 Forums (Discord)
+
+A forum here can be linked to a Discord **forum or media channel** (types 15 / 16) like any channel: `PUT /bridge/servers/:sid/channels/:cid` with a forum's cid takes only a forum there (`forum_channels_only`; `forums_discord_only` on Fluxer / Matrix), a text channel never takes a forum, and `automap` pairs forums by name too. In `GET /bridge/servers/:sid` such links and channels have `kind: "forum"`. The forum's webhook is the one "Ember bridge" webhook, made in the Discord forum.
+
+Each **thread there is a post here** and the other way round, paired in `bridge_threads (post_id, bridge_id, ext_thread_id, created_at)` when the first message crosses:
+
+- **There → here.** A message in a thread of a linked forum that has no post yet makes the post (title = the thread's name, tags = the forum's tags here with the same names as the thread's, no author: `post.bridged: true`), then is posted into it as the person (as in a channel). The bot learns threads from `GUILD_CREATE.threads` and `THREAD_CREATE / UPDATE / LIST_SYNC`, and asks `GET /channels/:id` once (only in a guild with a linked forum) for one it hasn't seen. `THREAD_UPDATE` renames, locks / unlocks and retags the post.
+- **Here → there.** The first message of a post with no thread goes out through the forum's webhook with `thread_name` (the post's title) and `applied_tags` (the Discord forum's tags named like the post's), which makes the thread; later messages, edits and deletes use `?thread_id=`. A post renamed / locked / retagged here PATCHes the thread (`forums.onPostChange`; the bot needs **Manage Threads**). An archived thread is opened again (`archived: false`) and the message sent once more.
+- **Deleting.** A thread deleted there (`THREAD_DELETE`, or `Unknown Channel` when posting into it) only unpairs: the post and what was said here stay, and its next message starts a new thread. A post deleted here leaves the thread there.
+- Changes that came from there are never sent back (`forums.updateBridged` doesn't call `onPostChange`; our webhook's own thread messages are ignored as in channels).
+- **Not bridged:** threads under ordinary text channels (there is nothing here to put them in), and forums on Fluxer and Matrix.
 
 ## 17. CloudLink bridge
 
