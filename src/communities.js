@@ -194,7 +194,7 @@ function serverView(c, snap, me) {
     ...(isMember ? { timeout_until: require('./moderation').timeoutUntil(c, me.id), unmarked_aliases: !!S().get(c).advanced?.unmarked_aliases } : {}),
     role, perms: me ? base : undefined, allow_accent: c.allow_accent !== 0,
     invite: role ? c.invite_code : undefined, invite_url: role ? require('./invite-page').codeUrl(c.invite_code) : undefined, // every member can invite people
-    join_policy: c.join_policy, allow_signing: (config.mode() === 'nookara' || config.nookaraIdentity()), // signing: always allowed in nookara mode, never required
+    join_policy: c.join_policy, captcha_join: !!S().get(c).join.captcha, allow_signing: (config.mode() === 'nookara' || config.nookaraIdentity()), // signing: always allowed in nookara mode, never required
     upload_ceiling_mb: uploadCeiling(c), ...(me ? { my_upload_max_mb: effectiveUploadMax(c, snap, me) } : {}),
     ...(isMember ? require('./originchats').viewOf(c) : {}), // originchats: { address } while originChats' people may come in (§21)
     allow_uploads: !!c.allow_uploads, upload_max_mb: Math.min(validUploadMax(c.upload_max_mb) ?? uploadCeiling(c), uploadCeiling(c)), listed: !!c.listed, instance: instanceOrigin(),
@@ -686,6 +686,8 @@ async function joinServer(sid, me, code, body = {}) {
     if (!passwordLimit.hit(me.id)) throw err('rate_limited', 429);
     if (!hash || !(await auth.checkPassword(body.password.slice(0, 200), hash))) throw err('wrong_password', 403);
   }
+  // Server settings > Joining > Captcha: people prove they are human first (the owner, instance admins and bots never do)
+  if (S().get(c).join.captcha && me.kind !== 'bot' && !auth.isAdmin(me) && Number(c.owner_id) !== Number(me.id)) await require('./captcha').check(body?.captcha_token);
   if (policy === 'request') {
     assertRoomToJoin(c, me);
     if (!db.get('SELECT 1 FROM join_requests WHERE community_id = ? AND user_id = ?', c.id, me.id)) {

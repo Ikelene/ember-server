@@ -1322,6 +1322,44 @@ Every change is a `chat_poll { server, channel, id, poll }` with the new numbers
 
 Bots use Discord's own format: `poll: { question: { text }, answers: [{ poll_media: { text, emoji? } }], duration (hours), allow_multiselect }` (and `anonymous`) in a message or interaction answer, `poll` with `results` in message objects, `POST /channels/:id/polls/:message/expire`, `GET /channels/:id/polls/:message/answers/:answer`, and the events `MESSAGE_POLL_VOTE_ADD` and `MESSAGE_POLL_VOTE_REMOVE` (not for anonymous polls). Bridges send a poll as text with its answers.
 
+### 6.10 Captchas
+
+A bot can ask people to prove they are human (verification bots): its message carries a `captcha`, and clients show the captcha widget under it, at full size (the box with the check that is solved when it is pressed; Cap, https://trycap.dev). Everyone who sees the channel can solve it once, or only the one person it is for. Not in DMs (`not_in_dms`); only bots make them (`403 captcha_bots_only`). `features.captcha: { endpoint, assets }` says where the widget's calls go (`endpoint`, ends in `/`: `<endpoint>challenge`, `<endpoint>redeem`) and where its files are (`<assets>widget.js` and its WASM solvers); Nookara's by default (`https://nookara.cc/ember/captcha/`, `https://nookara.cc/cap/assets/`). A homeserver changes them with `EMBER_CAPTCHA_URL` (the token check is `<url>/verify`, or `EMBER_CAPTCHA_VERIFY_URL`) and `EMBER_CAPTCHA_ASSETS`.
+
+Bots, in a message (or with no text: the client then says what to do):
+
+```js
+POST /bot/v1/channels/:id/messages
+{ content: "Press the box to get in", captcha: { user?: "<id>", duration?: minutes | null } }   // captcha: true = everyone, no end
+```
+
+`user`: only they can solve it (a member, not a bot); the others see whom it is for. `duration`: 1 to 10080 minutes (7 days); `null` = until it is ended; 5 minutes when it is for one person and nothing is given, no end otherwise. Anything else is `400 invalid_captcha { message }`.
+
+In the message object:
+
+```js
+captcha: { user: { id, username, display_name } | null, ends_at: ms | null, closed_at: ms | null, outcome: null | "solved" | "expired" | "ended", solved: 2, mine: false }
+```
+
+`solved` is how many people solved it; `mine` (did I) is in what I ask for, like a poll's. One for a person closes with `outcome: "solved"` once they do. Bots get `captcha: { user_id, ends_at, closed_at (ISO), outcome, solved }`.
+
+| Route | Who | |
+| --- | --- | --- |
+| `POST /messages/:id/captcha { token }` | who can see the message (and is the one it is for) | `token` is what the widget gave. `{ captcha }` with `mine`. `403 captcha_not_for_you`, `409 captcha_closed`, `403 captcha_required` (no token), `400 captcha_failed`, `503 captcha_unavailable`, 10 a minute. Solving it again answers the same |
+| `POST /messages/:id/captcha/end` | its bot, or Manage messages | `{ captcha }`, `outcome: "ended"` |
+| `GET /messages/:id/captcha/users` | its bot, or Manage messages | `{ users: [person + solved_at] }`, up to 1000 |
+
+Every solve is a `chat_captcha { server, channel, id, captcha, user_id, username, solved: true }` for everyone who sees the channel (the one who solved it gets it once more with `captcha.mine`); one that runs out comes with `expired: true` (and `user_id`, the person it was for), one that is ended with `ended: true`.
+
+Bot gateway events (for every bot that sees the channel; `mine: true` for the bot that made it):
+
+- `CAPTCHA_SOLVE { message_id, channel_id, guild_id, user_id, user, captcha, mine }`: someone solved it.
+- `CAPTCHA_EXPIRE { message_id, channel_id, guild_id, user_id, user, captcha, mine }`: it ran out (`user_id` is the person it was for, `null` for one for everyone). Nothing is sent when one is ended.
+
+Bot routes: `POST /channels/:id/captchas/:message/end`, `GET /channels/:id/captchas/:message/users`.
+
+**Joining.** Server setting `join.captcha` (default false, Server settings > Joining): people solve one before they join (or ask to join). `POST /servers/:sid/join` and `POST /join/:code` take `{ captcha_token }`; without one the answer is `403 captcha_required { captcha: { endpoint, assets } }`, so a client that has not seen the setting yet knows where to get one, then `400 captcha_failed`. The owner, instance admins and bots skip it. The server view has `captcha_join: true` while it is on.
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.

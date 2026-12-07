@@ -11,6 +11,7 @@ const W = require('../webhooks');
 const comps = require('../components');
 const U = require('../plugins/ui');
 const POLLS = require('../polls');
+const CAPTCHA = require('../captcha');
 const { err, limiter } = require('../util');
 
 const ERR = {
@@ -154,7 +155,7 @@ function register(app) {
     const pl = POLLS.fromBot(body.poll);
     const text = B.textIn(ctx.c, ctx.snap, [body.content, pl.question].filter(Boolean).join('\n'), body.allowed_mentions); // (a poll's question is the message)
     const fl = W.withFiles(files, body.embeds, bot.id, ctx.c.id);
-    const msg = await M.postMessage(bot, ctx, text, { replyTo: body.message_reference?.message_id || null, attachments: fl.atts, embeds: W.cleanEmbeds(fl.embeds), components: comps.clean(body.components), alias: body.alias, ui: U.cleanParts(body.ui, bot.pfp), poll: pl.poll });
+    const msg = await M.postMessage(bot, ctx, text, { replyTo: body.message_reference?.message_id || null, attachments: fl.atts, embeds: W.cleanEmbeds(fl.embeds), components: comps.clean(body.components), alias: body.alias, ui: U.cleanParts(body.ui, bot.pfp), poll: pl.poll, captcha: body.captcha });
     return B.messageObj(msg, ctx.c, ctx.snap);
   });
   patch('/channels/:cid/messages/:mid', async (req, bot) => {
@@ -175,6 +176,12 @@ function register(app) {
     const ctx = channel(bot, req.params.cid), a = POLLS.voters(inChannel(ctx, req.params.mid), bot).answers.find(x => String(x.id) === req.params.aid);
     if (!a) throw err('unknown_answer', 404);
     return { users: a.users.map(u => B.userObj({ ...u, id: B.uidOf(u.id) })) };
+  });
+  // captchas (PROTOCOL §6.10): stop one of mine, who solved it
+  post('/channels/:cid/captchas/:mid/end', (req, bot) => { const ctx = channel(bot, req.params.cid), id = inChannel(ctx, req.params.mid); CAPTCHA.end(id, bot); return B.messageObj(full(ctx, id), ctx.c, ctx.snap); });
+  get('/channels/:cid/captchas/:mid/users', (req, bot) => {
+    const ctx = channel(bot, req.params.cid);
+    return { users: CAPTCHA.solvers(inChannel(ctx, req.params.mid), bot).users.map(u => ({ ...B.userObj({ ...u, id: B.uidOf(u.id) }), solved_at: new Date(u.solved_at).toISOString() })) };
   });
   require('./botcommands').register({ get, post, patch, put, del, guild, channel, app });
   put('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, true); });

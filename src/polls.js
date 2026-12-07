@@ -39,7 +39,7 @@ function view(r) {
   return { ...p, answers: p.answers.map(a => ({ ...a, votes: n.get(a.id) || 0 })), voters: db.get('SELECT COUNT(DISTINCT user_id) AS n FROM poll_votes WHERE message_id = ?', r.id).n };
 }
 const mineOf = (id, uid) => db.all('SELECT answer FROM poll_votes WHERE message_id = ? AND user_id = ? ORDER BY answer', Number(id), uid).map(x => x.answer);
-function forViewer(msgs, me) { for (const m of msgs) if (m.poll) m.poll.mine = mineOf(m.id, me.id); return msgs; }
+function forViewer(msgs, me) { for (const m of msgs) if (m.poll) m.poll.mine = mineOf(m.id, me.id); return require('./captcha').forViewer(msgs, me); } // (and captchas: did I solve it)
 const hasVotes = id => !!db.get('SELECT 1 FROM poll_votes WHERE message_id = ? LIMIT 1', id);
 
 function pollCtx(id, me) {

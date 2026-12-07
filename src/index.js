@@ -74,6 +74,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./voice-meter').start(); // voice minutes per server (PROTOCOL §19.0)
   require('./relay').start(); // Nookara relays (PROTOCOL §12): registers in the background once we are reachable
   require('./polls').start(); // ends the ones that ran out
+  require('./captcha').start(); // (and the captchas)
   require('./interactions').start(); // clears "thinking" messages a restart left behind
   require('./audit').start(); // drops audit log entries past their retention, hourly
   require('./federation').start(); // follows the shared deny lists
@@ -97,6 +98,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
     require('./federation').stop();
     require('./social').stop();
     require('./polls').stop();
+    require('./captcha').stop();
     require('./interactions').stop();
     uploads.stopExpiry(); require('./chunked-uploads').stop();
     require('./bridge').shutdown();

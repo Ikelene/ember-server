@@ -175,6 +175,8 @@ function fromHeader(h) {
 const uidOf = (() => { return principal => db.get('SELECT id FROM users WHERE principal = ?', String(principal))?.id; })();
 // a message's alias for the bot API: principals become numeric ids like every other id there (member_id = the matched member)
 const botAlias = a => (a ? { name: a.name, avatar_url: a.avatar_url || null, unmarked: !!a.unmarked, ...(a.member_id && uidOf(a.member_id) ? { member_id: String(uidOf(a.member_id)) } : {}) } : null);
+// a message's captcha for the bot API (PROTOCOL §6.10): the person it is for as a numeric id
+const captchaObj = k => ({ user_id: k.user?.id && uidOf(k.user.id) ? String(uidOf(k.user.id)) : null, ends_at: k.ends_at ? new Date(k.ends_at).toISOString() : null, closed_at: k.closed_at ? new Date(k.closed_at).toISOString() : null, outcome: k.outcome || null, solved: k.solved || 0 });
 const userObj = u => ({ id: String(u.id), username: u.username, global_name: u.display_name || u.username, discriminator: '0', avatar: u.pfp ? BOT_API.avatar : null, avatar_url: u.pfp || null, bot: u.kind === 'bot', ...(db.get('SELECT 1 FROM bots WHERE user_id = ? AND gallery_verified = 1', Number(u.id)) ? { verified: true } : {}) });
 // Ember permission bits -> Discord's. Channel permissions map to Discord's own (Video and Stream both to Discord's Stream);
 // a role or member that had the old always-on four (view, history, embeds, reactions) has them through @everyone now
@@ -250,7 +252,7 @@ function messageObj(m, c, snap) {
     mention_roles: (m.mention_roles || []).map(rid => { const r = snap.roles.find(x => x.rid === rid); return r ? String(ROLE_BASE + r.id) : null; }).filter(Boolean),
     mention_everyone: !!m.mention_everyone,
     attachments: (m.attachments || []).map((a, i) => ({ id: String(i), filename: a.name || String(a.url).split('?')[0].split('/').pop(), url: a.url, proxy_url: a.url, size: a.size || 0, content_type: mimeOf(a), width: a.width, height: a.height })),
-    embeds: m.embeds || [], pinned: !!m.pinned, tts: false, components: m.components || [], ...(m.app?.ui ? { ui: m.app.ui } : {}), ...(m.poll ? { poll: require('./polls').toBot(m.poll, content) } : {}), application_id: au?.kind === 'bot' && auId ? String(auId) : undefined,
+    embeds: m.embeds || [], pinned: !!m.pinned, tts: false, components: m.components || [], ...(m.app?.ui ? { ui: m.app.ui } : {}), ...(m.poll ? { poll: require('./polls').toBot(m.poll, content) } : {}), ...(m.captcha ? { captcha: captchaObj(m.captcha) } : {}), application_id: au?.kind === 'bot' && auId ? String(auId) : undefined,
     ...(m.interaction ? { interaction: { id: m.interaction.id, type: m.interaction.type, name: m.interaction.name, user: m.interaction.user ? { id: String(uidOf(m.interaction.user.id) || 0), username: m.interaction.user.username } : undefined }, interaction_metadata: { id: m.interaction.id, type: m.interaction.type } } : {}),
     reactions: (m.reactions || []).map(x => { const cm = /^<a?:(\w+):(e[0-9a-f]{10})>$/.exec(x.emoji); return { emoji: cm ? { id: cm[2], name: cm[1] } : { id: null, name: x.emoji }, count: x.count, me: false }; }),
     timestamp: new Date(m.created_at).toISOString(), edited_timestamp: m.edited_at ? new Date(m.edited_at).toISOString() : null,
@@ -380,6 +382,13 @@ function dispatch(communityId, obj) {
     if (!ch || !obj.user_id) return; // (anonymous, or it ended: the message about that comes by itself)
     const about = { user_id: String(principalId(obj.user_id)), channel_id: String(ch.id), message_id: String(obj.id), guild_id: String(c.id) };
     for (const [name, list] of [['MESSAGE_POLL_VOTE_REMOVE', obj.removed], ['MESSAGE_POLL_VOTE_ADD', obj.added]]) for (const a of list || []) here.filter(g => sees(g, ch)).forEach(g => gwSend(g, name, { ...about, answer_id: a }));
+    return;
+  } else if (obj.type === 'chat_captcha') { // (PROTOCOL §6.10) someone solved one, or one for a person ran out unsolved
+    ch = chOf(obj.channel);
+    if (!ch || !(obj.solved || obj.expired)) return;
+    const who = obj.user_id ? auth.userByPrincipal(obj.user_id) : null;
+    const about = { message_id: String(obj.id), channel_id: String(ch.id), guild_id: String(c.id), user_id: who ? String(who.id) : null, user: who ? userObj(who) : null, captcha: captchaObj(obj.captcha || {}), mine: false };
+    here.filter(g => sees(g, ch)).forEach(g => gwSend(g, obj.solved ? 'CAPTCHA_SOLVE' : 'CAPTCHA_EXPIRE', { ...about, mine: Number(obj.bot) === Number(g.botId) }));
     return;
   } else if (obj.type === 'chat_member_update' && ['joined', 'left', 'kicked', 'banned'].includes(obj.change)) {
     const uid = principalId(obj.user_id);

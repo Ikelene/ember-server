@@ -39,7 +39,7 @@ function register(app) {
   }));
   app.delete(v1('/servers/:sid'), req => { C.deleteCommunity(req.params.sid, req.user); });
   app.post(v1('/servers/:sid/join'), req => C.joinServer(req.params.sid, req.user, null, req.body));
-  app.post(v1('/join/:code'), req => C.joinServer(null, req.user, req.params.code));
+  app.post(v1('/join/:code'), req => C.joinServer(null, req.user, req.params.code, req.body));
   app.post(v1('/servers/:sid/leave'), req => { C.leaveServer(req.params.sid, req.user); });
 
   // server icon / banner (Manage server)

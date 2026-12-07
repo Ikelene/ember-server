@@ -37,7 +37,7 @@ test('discovery, CORS and preflight', async () => {
   assert.equal(r.body.registration, 'open');
   assert.equal(r.body.nookara, null);
   assert.equal(typeof r.body.features.youtube, 'boolean'); // true only when yt-dlp is installed
-  assert.deepEqual({ ...r.body.features, youtube: undefined }, { signing: false, emoji_links: true, emoji_numbers: true, voice: false, uploads: true, youtube: undefined, forums: true, dynamic_ui: 1, message_ui: true, polls: true, bridges: { discord: false, fluxer: false, matrix: false, cloudlink: true }, member_presence: true, wake: true, server_profiles: true, profile_fields: true, account_profiles: true });
+  assert.deepEqual({ ...r.body.features, youtube: undefined }, { signing: false, emoji_links: true, emoji_numbers: true, voice: false, uploads: true, youtube: undefined, forums: true, dynamic_ui: 1, message_ui: true, polls: true, captcha: { endpoint: 'https://nookara.cc/ember/captcha/', assets: 'https://nookara.cc/cap/assets/' }, bridges: { discord: false, fluxer: false, matrix: false, cloudlink: true }, member_presence: true, wake: true, server_profiles: true, profile_fields: true, account_profiles: true });
   assert.equal(r.body.community, null); // not set up yet
   assert.equal('public_communities' in r.body, false);
   assert.equal(r.headers.get('access-control-allow-origin'), '*');

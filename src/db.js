@@ -489,6 +489,17 @@ const MIGRATIONS = [
       answer INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id, answer)
     );`);
   },
+  // v43: captchas (captcha.js, PROTOCOL §6.10). captcha_ends is only there while a captcha has an end coming
+  d => {
+    const has = (t, c) => d.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+    if (!has('messages', 'captcha')) d.exec('ALTER TABLE messages ADD COLUMN captcha TEXT');
+    if (!has('messages', 'captcha_ends')) d.exec('ALTER TABLE messages ADD COLUMN captcha_ends INTEGER');
+    d.exec(`CREATE INDEX IF NOT EXISTS messages_captcha_ends ON messages(captcha_ends) WHERE captcha_ends IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS captcha_solves (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id)
+    );`);
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

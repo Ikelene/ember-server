@@ -16,7 +16,7 @@ const DEFAULTS = {
   // remote_*: accounts of other homeservers (PROTOCOL §4b). remote_accounts narrows who the homeserver lets in: inherit (all of
   // them) / none / allowlist (domains, "*.domain" for everything under one). remote_min_age_days: their homeserver must have
   // been seen for this long before they can join; a moderator's invite skips that while remote_invite_bypass is on.
-  join: { allowlist: [], max_members: null, default_roles: [], remote_accounts: { mode: 'inherit', list: [] }, remote_min_age_days: 3, remote_invite_bypass: true }, // (+ password_hash, never shown)
+  join: { allowlist: [], max_members: null, default_roles: [], remote_accounts: { mode: 'inherit', list: [] }, remote_min_age_days: 3, remote_invite_bypass: true, captcha: false }, // (+ password_hash, never shown). captcha: joining asks for one (PROTOCOL §6.10)
   messages: { max_length: 4000, search_results: 25, max_reactions: 20, link_previews: true },
   automod: {
     words_enabled: false, words: [], word_file: '', whole_word: true, match_case: false, timeout_seconds: 60, exempt_roles: [],
@@ -159,6 +159,7 @@ const SECTION_RULES = {
     },
     remote_min_age_days: v => int(v, 0, 365, 'invalid_remote_min_age_days'),
     remote_invite_bypass: v => bool(v, 'invalid_remote_invite_bypass'),
+    captcha: v => bool(v, 'invalid_captcha'),
     max_members: v => int(v, 1, 1e7, 'invalid_max_members', true),
     default_roles: (v, ctx) => roleList(v, ctx.snap, ctx.me, { grantable: true }),
   },

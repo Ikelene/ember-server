@@ -31,6 +31,7 @@ const SELECT_MSG = `SELECT m.*, u.principal AS u_principal, u.kind AS u_kind, u.
   LEFT JOIN users su ON su.id = m.subject_user_id LEFT JOIN users rsu ON rsu.id = r.subject_user_id`;
 
 const POLLS = () => require('./polls');
+const CAPTCHA = () => require('./captcha');
 const json = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
 // "X used /cmd": stored rows only carry id + username, so look the invoker up live for their current name + pfp
 function interactionView(raw) {
@@ -141,6 +142,7 @@ function messageView(r, snap) {
     ...(r.bridge ? { bridge: r.bridge } : {}),
     ...(r.app ? { app: json(r.app, undefined) } : {}), // what a plugin put on it: badges, colour, style, parts to press (PROTOCOL §18.6)
     ...(r.poll ? { poll: POLLS().view(r) } : {}),
+    ...(r.captcha ? { captcha: CAPTCHA().view(r) } : {}), // a bot's "prove you're human" (PROTOCOL §6.10)
     ...(r.sticker_id ? { sticker: stickerOf(r.sticker_id) } : {}),
     ...(r.suppress_embeds ? { suppress_embeds: true } : {}), // (the author may not embed links there: no link previews)
     ...(r.enc ? { enc: json(r.enc, null) } : {}), // a sealed DM message (PROTOCOL §4d): body is '', this is all there is
@@ -289,6 +291,7 @@ function insertMessage(ctx, f) {
   if (f.alias) db.run('UPDATE messages SET alias_name = ?, alias_avatar = ? WHERE id = ?', f.alias.name, f.alias.avatar || null, id);
   if (f.suppressEmbeds) db.run('UPDATE messages SET suppress_embeds = 1 WHERE id = ?', id);
   if (f.poll) db.run('UPDATE messages SET poll = ?, poll_ends = ? WHERE id = ?', JSON.stringify(f.poll), f.poll.ends_at, id);
+  if (f.captcha) CAPTCHA().store(id, f.captcha);
   if (f.bridge && f.bridgeFrom) require('./bridge/store').setFrom(id, f.bridgeFrom);
   db.run('UPDATE channels SET last_message_id = ? WHERE id = ?', id, ch.id);
   ch.last_message_id = id;
@@ -368,10 +371,10 @@ function postWebhook(ctx, hook, { body, username, avatar, embeds, attachments })
 
 // ctx from C.findChannel. force skips the send/attach checks (interaction replies can post anywhere the bot is a member)
 // alias (bots only): { name, avatar_url } shows another name and picture on this message (see cleanAlias)
-async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc, unencrypted, ui, poll: rawPoll } = {}) {
+async function postMessage(me, ctx, text, { replyTo, attachments, signature, scopes, embeds, origin, ua, app, components, interaction, force, alias, sticker, enc, unencrypted, ui, poll: rawPoll, captcha: rawCaptcha } = {}) {
   const { ch, c, snap } = ctx;
   if (c.kind === 'dm') {
-    if (given(rawPoll) || given(ui)) throw err('not_in_dms', 400);
+    if (given(rawPoll) || given(ui) || given(rawCaptcha)) throw err('not_in_dms', 400);
     // text (and files) without an envelope: an unencrypted DM message, while the homeserver lets them in (plainDm)
     if ((enc === undefined || enc === null) && (given(text) || given(attachments)) && !given(embeds) && !given(components) && !given(sticker) && !given(alias) && !interaction) return postPlainDm(me, ctx, text, { replyTo, attachments, origin, ua, app, unencrypted });
     return postSealed(me, ctx, enc, { replyTo, origin, ua, app, plain: given(text) || given(attachments) || given(embeds) || given(components) || given(sticker) || given(signature) || given(alias) || !!interaction });
@@ -387,7 +390,9 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   const atts = cleanAttachments(attachments);
   const poll = POLLS().clean(rawPoll);
   if (poll && (!body.trim() || body.length > POLLS().MAX.question)) throw err('invalid_poll', 400, { message: `The message is the question: 1 to ${POLLS().MAX.question} characters` });
-  if (!body.trim() && !atts.length && !embeds?.length && !components?.length && !stickerId && !ui?.length) throw err('empty_message');
+  if (given(rawCaptcha) && me.kind !== 'bot') throw err('captcha_bots_only', 403);
+  const captcha = me.kind === 'bot' ? CAPTCHA().clean(rawCaptcha, snap) : null;
+  if (!body.trim() && !atts.length && !embeds?.length && !components?.length && !stickerId && !ui?.length && !captcha) throw err('empty_message');
   if (!snap.isMember(me.id)) throw err('not_a_member', 403);
   if (!force && !snap.canPost(ch, me.id)) throw err(ch.locked && ch.type !== 'voice' ? 'channel_locked' : 'no_send_permission', 403);
   const here = snap.chPerms(ch, me.id); // (what this member may do in this channel: overwrites included)
@@ -409,7 +414,7 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   const roleIds = snap.roles.filter(r => tokens.includes(r.rid) && !r.is_default && (r.mentionable || big)).map(r => r.id).slice(0, 20);
   // no Embed links here: no embeds of its own, and clients show no link previews for it (suppress_embeds)
   const noEmbeds = !force && !(here & P.EMBED_LINKS);
-  return insertMessage(ctx, { userId: me.id, body, replyTo: reply, attachments: atts, everyone, roleIds, sig, embeds: noEmbeds ? null : embeds, suppressEmbeds: noEmbeds, via: viaOf(origin, ua, app), components, interaction, alias: aliasRow || null, stickerId, poll, app: botUi(noEmbeds ? null : ui) });
+  return insertMessage(ctx, { userId: me.id, body, replyTo: reply, attachments: atts, everyone, roleIds, sig, embeds: noEmbeds ? null : embeds, suppressEmbeds: noEmbeds, via: viaOf(origin, ua, app), components, interaction, alias: aliasRow || null, stickerId, poll, captcha, app: botUi(noEmbeds ? null : ui) });
 }
 // the parts a bot puts under its message (PROTOCOL §14.3), kept where a plugin's are
 const botUi = ui => (ui?.length ? { bot: true, ui } : null);
