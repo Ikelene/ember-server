@@ -1,34 +1,28 @@
+# Ember homeserver. Your settings go in .env next to this file (copy .env.example), so this file never needs editing and
+# updating never touches it:
+#   docker compose pull && docker compose up -d          (add --profile caddy if you use the Caddy below)
+# Needs Docker Compose 2.24 or newer (for the optional .env).
 services:
   ember:
-    # built from this git clone; `docker build` reads the commit from .git, so the server knows its version
-    # (update: git pull && docker compose up -d --build --remove-orphans). Or use the published image instead of build + image below:
-    #   image: ghcr.io/ikelene/ember-server:latest      (update: docker compose pull && docker compose up -d)
-    build: .
-    image: ember-server
+    image: ghcr.io/ikelene/ember-server:latest
+    # building it from this git clone instead (development, or your own changes): comment out `image` above, uncomment
+    # `build`, and update with: git pull && docker compose up -d --build
+    # build: .
     restart: unless-stopped   # required: the admin "restart" button exits with code 75 and relies on this
     ports:
-      - "4100:4100"
+      - "${EMBER_LISTEN:-4100}:4100"   # EMBER_LISTEN=127.0.0.1:4100 in .env: only a proxy on this machine can reach it
     volumes:
       - ./data:/data          # database, uploads, config.json, setup-code.txt (an old bonfire.db here is renamed to ember.db on boot)
-    environment:
-      # the public https origin people (and Nookara) reach this instance at; it is the JWT audience
-      EMBER_PUBLIC_URL: "http://localhost:4100"
-      # local = accounts live on this instance; nookara = sign in with a Nookara account
-      # left unset, the admin panel decides (default local); setting it locks the choice there
-      # EMBER_ACCOUNTS_MODE: "local"
-      # EMBER_NOOKARA_URL: "https://nookara.cc"
-      # EMBER_OWNER: "v:123"        # pre-claim for a Nookara user instead of using the setup code
-      # EMBER_ACCEPT_OPERATOR_TERMS: "1"   # you accept the Ember Server Operator Terms (https://nookara.cc/operator-terms); needed for EMBER_OWNER setups
-      # EMBER_TRUST_PROXY: "1"      # behind a reverse proxy: use X-Forwarded-For for rate limits
-      # EMBER_ORIGINCHATS_HOST: "oc-{slug}.example.org"   # every server's address in the originChats app (PROTOCOL §21)
-      # the old BONFIRE_* / BONFIRE_VELORA_* names still work (a warning is logged once)
+    env_file:
+      - path: .env            # every EMBER_* setting, see .env.example and README "Configuration"
+        required: false
 
   # Optional: Caddy in front, with certificates for the homeserver and for every server's originChats address made on its own
-  # (Caddyfile next to this file). Start with: docker compose --profile caddy up -d
-  # Then EMBER_PUBLIC_URL above is "https://<EMBER_DOMAIN>" and EMBER_TRUST_PROXY "1". DNS: one record for EMBER_DOMAIN and one
-  # wildcard record (*.example.org) for the originChats addresses, both pointing here.
+  # (ghcr.io/ikelene/ember-caddy is caddy:2 with this repo's Caddyfile). Start with: docker compose --profile caddy up -d
+  # Needs EMBER_DOMAIN in .env, EMBER_PUBLIC_URL "https://<EMBER_DOMAIN>" and EMBER_TRUST_PROXY "1". DNS: one record for
+  # EMBER_DOMAIN and one wildcard record (*.example.org) for the originChats addresses, both pointing here.
   caddy:
-    image: caddy:2
+    image: ghcr.io/ikelene/ember-caddy:latest
     profiles: ["caddy"]
     restart: unless-stopped
     depends_on: [ember]
@@ -37,8 +31,9 @@ services:
       - "443:443"
       - "443:443/udp"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/caddy:/data      # its certificates
+      # your own Caddyfile instead of the one in the image:
+      # - ./Caddyfile:/etc/caddy/Caddyfile:ro
     environment:
-      EMBER_DOMAIN: "chat.example.org"
-      # EMBER_CADDY_ISSUER: "internal"   # behind Cloudflare's proxy with SSL/TLS set to Full: Cloudflare shows its own certificate
+      EMBER_DOMAIN: ${EMBER_DOMAIN:-localhost}
+      EMBER_CADDY_ISSUER: ${EMBER_CADDY_ISSUER:-acme}

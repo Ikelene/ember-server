@@ -37,25 +37,35 @@ Or skip the code: set `EMBER_OWNER=v:<nookara user id>` and the instance boots a
 
 ### Docker
 
+The published images need no git clone. In an empty folder:
+
 ```sh
-docker compose up -d --build
+curl -fsSLO https://raw.githubusercontent.com/Ikelene/ember-server/main/docker-compose.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/Ikelene/ember-server/main/.env.example
+nano .env                                              # at least EMBER_PUBLIC_URL
+docker compose up -d
 docker compose logs ember | grep -A2 "not claimed"     # the setup code
 ```
 
-`docker-compose.yml` mounts `./data` at `/data` and uses `restart: unless-stopped` — keep that policy, the admin "restart" button relies on it (see below).
+Your settings live in `.env` (see `.env.example` and [Environment variables](#environment-variables)), so `docker-compose.yml` never needs editing. It mounts `./data` at `/data` and uses `restart: unless-stopped` — keep that policy, the admin "restart" button relies on it (see below). It needs Docker Compose 2.24 or newer.
 
-Build from a **git clone** (`git clone https://github.com/Ikelene/ember-server`), not a downloaded zip: `docker build` reads the commit from the `.git` folder in the build context and bakes it into the image (`/app/build-info.json`), so the server knows which version it runs and Server info can tell you when a newer release is out. No build args needed. The published image `ghcr.io/ikelene/ember-server` (tags `latest` and the commit hash) works too: set `image: ghcr.io/ikelene/ember-server:latest` in `docker-compose.yml` instead of `build: .`.
+The images are `ghcr.io/ikelene/ember-server` and `ghcr.io/ikelene/ember-caddy` (the optional Caddy in front, see [originChats](https://docs.nookara.cc/guides/originchats/#on-a-homeserver-of-your-own)), for amd64 and arm64, tags `latest` and `sha-<commit>`. Every push to `main` publishes them (`.github/workflows/images.yml`), with the commit baked in, so Server info knows the version.
+
+To build it yourself instead, from a **git clone** (`git clone https://github.com/Ikelene/ember-server`), not a downloaded zip: in `docker-compose.yml` comment out `image:` and uncomment `build: .`, then `docker compose up -d --build`. `docker build` reads the commit from the `.git` folder in the build context and bakes it into the image (`/app/build-info.json`), so the server knows which version it runs.
 
 ## Upgrading
 
-With Docker:
+With the published images:
 
 ```sh
-git pull
-docker compose build
-docker compose up -d --remove-orphans
-docker compose logs ember | grep "\[db\]"     # "backed up the database before updating it (...)"
+docker compose pull
+docker compose up -d --remove-orphans                 # add --profile caddy if you use it
+docker compose logs ember | grep "\[db\]"             # "backed up the database before updating it (...)"
 ```
+
+Built from a git clone: `git pull && docker compose up -d --build --remove-orphans`.
+
+**Coming from a clone where you edited `docker-compose.yml`?** Move your `EMBER_*` lines into `.env` (as `NAME=value`, no quotes needed), then `git checkout docker-compose.yml && git pull`. From then on you can use the published images: `docker compose pull && docker compose up -d`.
 
 Without Docker: stop the server, `git pull`, `npm ci --omit=dev`, start it again.
 
@@ -186,8 +196,8 @@ Every server knows its own build (`GET /api/v1/instance/info` -> `build`): from 
 | installed as | update with |
 |---|---|
 | git checkout (`npm start`, systemd, pm2) | `git pull && npm ci --omit=dev`, then restart it (Server info has a Restart button; it needs something that starts it again, see "Restart behaviour") |
+| Docker, published image (`image: ghcr.io/ikelene/ember-server:latest`, the default `docker-compose.yml`) | `docker compose pull && docker compose up -d` |
 | Docker, built from a git clone (`build: .`) | `git pull && docker compose up -d --build` |
-| Docker, published image (`image: ghcr.io/ikelene/ember-server:latest`) | `docker compose pull && docker compose up -d` |
 
 A server built from a zip / tarball (no `.git`, no build args) can't tell which version it runs; Server info says so. Reinstall from a git clone to fix it. A checkout that is ahead of the release (a newer commit, a fork) is not reported as outdated.
 
