@@ -20,4 +20,25 @@ services:
       # EMBER_OWNER: "v:123"        # pre-claim for a Nookara user instead of using the setup code
       # EMBER_ACCEPT_OPERATOR_TERMS: "1"   # you accept the Ember Server Operator Terms (https://nookara.cc/operator-terms); needed for EMBER_OWNER setups
       # EMBER_TRUST_PROXY: "1"      # behind a reverse proxy: use X-Forwarded-For for rate limits
+      # EMBER_ORIGINCHATS_HOST: "oc-{slug}.example.org"   # every server's address in the originChats app (PROTOCOL §21)
       # the old BONFIRE_* / BONFIRE_VELORA_* names still work (a warning is logged once)
+
+  # Optional: Caddy in front, with certificates for the homeserver and for every server's originChats address made on its own
+  # (Caddyfile next to this file). Start with: docker compose --profile caddy up -d
+  # Then EMBER_PUBLIC_URL above is "https://<EMBER_DOMAIN>" and EMBER_TRUST_PROXY "1". DNS: one record for EMBER_DOMAIN and one
+  # wildcard record (*.example.org) for the originChats addresses, both pointing here.
+  caddy:
+    image: caddy:2
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on: [ember]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data      # its certificates
+    environment:
+      EMBER_DOMAIN: "chat.example.org"
+      # EMBER_CADDY_ISSUER: "internal"   # behind Cloudflare's proxy with SSL/TLS set to Full: Cloudflare shows its own certificate

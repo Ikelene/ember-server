@@ -148,6 +148,11 @@ function register(app, { restart }) {
     if (req.body?.accounts_mode !== undefined && auth.isOwner(me) && me.kind !== (next === 'local' ? 'local' : KIND_NOOKARA)) return { ...settingsView(), handover_code: setup.handoverCode() };
     return settingsView();
   });
+  // originChats on a homeserver of your own (PROTOCOL §21): Caddy's on_demand_tls asks the first one before it gets a certificate for a name
+  // (2xx = yes); the second is the "Check" button in Federation > originChats
+  const ocCheckLimit = limiter(20, 60 * 1000);
+  app.get('/api/v1/originchats/cert-check', { auth: false }, req => { if (!require('../originchats').certAllowed(req.query?.domain)) throw err('not_found', 404); return { ok: true }; });
+  app.post('/api/v1/instance/originchats/check', { admin: true }, req => { if (!ocCheckLimit.hit(String(req.user.id))) throw err('rate_limited', 429); return require('../originchats').selfTest(); });
   // Ember Server Operator Terms: an instance set up before they existed accepts from the dashboard notice (never blocks chat); anyone signed in can read the status
   app.get('/api/v1/instance/operator-terms', () => require('../operator-terms').view());
   app.post('/api/v1/instance/operator-terms/accept', { owner: true }, req => {

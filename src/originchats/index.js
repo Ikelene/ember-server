@@ -171,6 +171,40 @@ function handleHttp(a, req, res, pathname) {
   if (m) { let who = null; try { who = M.userFrom(decodeURIComponent(m[1])); } catch { /* not a name */ } return who && M.http(who.pfp) && C().snapOf(c).isMember(who.id) ? go(who.pfp) : send(404, { error: 'not_found' }); }
   return send(404, { error: 'not_found' });
 }
+// ---------- self-hosting (PROTOCOL §21) ----------
+// Caddy's on_demand_tls `ask` (docker-compose.yml, profile `caddy`): may a certificate be made for this name? Only for the address of a
+// server that takes originChats' people right now, so nobody can make the homeserver ask Let's Encrypt for names they pick
+function certAllowed(domain) {
+  const d = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!d || d.length > 253 || !on() || !config.get().originchats.host) return false;
+  const place = placeOf({ headers: { host: d } }, '/');
+  if (!place || place.address !== d) return false;
+  const c = communityAt(place);
+  return !!c && takes(c);
+}
+// Settings > Homeservers > Federation > originChats, "Check": the homeserver asks one of its servers' addresses for /info the way their
+// app would, and says which part is missing: dns, tls, connect, cloudflare (a 52x from Cloudflare), proxy (an answer, but not from here)
+const TLS_ERR = /CERT|SSL|TLS|EPROTO|SIGNATURE|ISSUER|HANDSHAKE/i;
+async function selfTest() {
+  if (!on()) return { ok: false, code: 'off' };
+  const c = db.all("SELECT * FROM communities WHERE kind = 'server' ORDER BY id").find(takes);
+  if (!c) return { ok: false, code: 'no_server' };
+  const address = addresses(c.sid)[0], out = { address, server: c.name };
+  if (!config.get().originchats.host) return { ...out, ok: false, code: 'no_host' };
+  const host = address.replace(/:\d{1,5}$/, '');
+  try { out.ips = (await require('dns').promises.lookup(host, { all: true })).map(x => x.address); } catch (e) { return { ...out, ok: false, code: 'dns', detail: e.code || e.message }; }
+  let r;
+  try { r = await fetch(`https://${address}/info`, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'user-agent': 'Ember originChats check', accept: 'application/json' } }); } catch (e) {
+    const why = e.cause?.code || e.cause?.message || e.name || e.message;
+    return { ...out, ok: false, code: TLS_ERR.test(String(why)) ? 'tls' : 'connect', detail: String(why).slice(0, 120) };
+  }
+  out.status = r.status; out.cloudflare = /cloudflare/i.test(r.headers.get('server') || '');
+  if (out.cloudflare && r.status >= 520 && r.status <= 530) return { ...out, ok: false, code: 'cloudflare' };
+  let j = null; try { j = await r.json(); } catch { /* not json */ }
+  if (!r.ok || j?.server?.url !== address) return { ...out, ok: false, code: 'proxy' };
+  return { ...out, ok: true, code: 'ok' };
+}
+
 const ownerOf = c => { const u = c.owner_id ? require('../auth').userById(c.owner_id) : null; return u ? { name: M.nameOf(u), id: M.idOf(u.principal) } : {}; };
 const onlineIn = c => gateway().onlineUserIds().filter(uid => gateway().present(uid) && db.get('SELECT 1 FROM members WHERE community_id = ? AND user_id = ?', c.id, uid)).length;
 // an invite of this very server. Their app writes the codes people type in capitals: the exact one first, then any case
@@ -207,4 +241,4 @@ async function upload(c, place, req) {
   return { attachment: { ...M.attachmentOut(out), expires_at: out.expires_at ? M.sec(out.expires_at) : null, permanent: !out.expires_at } };
 }
 
-module.exports = { init, on, takes, viewOf, placeOf, handleUpgrade, handleHttp, shutdown, spaceOf, fresh, conns, join, leave, statusOf, statuses, setStatus, once, signins, inviteFor, ownerOf };
+module.exports = { init, on, takes, viewOf, placeOf, certAllowed, selfTest, handleUpgrade, handleHttp, shutdown, spaceOf, fresh, conns, join, leave, statusOf, statuses, setStatus, once, signins, inviteFor, ownerOf };

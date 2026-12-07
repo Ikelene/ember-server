@@ -423,6 +423,27 @@ test('a name of its own for every server, and no other name counts', async () =>
   config.update({ originchats: { host: '' } });
 });
 
+test('self-hosting: certificates only for its servers addresses, and the check says what is missing', async () => {
+  const ask = d => api(base).get(`/api/v1/originchats/cert-check?domain=${encodeURIComponent(d)}`).then(r => r.status);
+  assert.equal(await ask(`oc-${cove.sid}.example.test`), 404); // (no host set)
+  assert.equal((await owner.post('/api/v1/instance/originchats/check', {})).body.code, 'no_host');
+  config.update({ originchats: { host: 'oc-{slug}.example.test' } });
+  assert.equal(await ask(`oc-${cove.sid}.example.test`), 200);
+  assert.equal(await ask(`OC-${cove.slug}.example.test.`), 200);
+  for (const d of ['oc-nothing.example.test', `oc-${cove.sid}.evil.test`, `x.oc-${cove.sid}.example.test`, host, '', 'example.test']) assert.equal(await ask(d), 404, d);
+  const r = (await owner.post('/api/v1/instance/originchats/check', {})).body;
+  assert.equal(r.address, `oc-${cove.sid}.example.test`);
+  assert.equal(r.ok, false);
+  assert.ok(['dns', 'connect', 'tls', 'proxy'].includes(r.code), r.code); // (.test names don't resolve)
+  await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'none', list: [] } } });
+  assert.equal(await ask(`oc-${cove.sid}.example.test`), 404);
+  assert.notEqual((await owner.post('/api/v1/instance/originchats/check', {})).body.address, `oc-${cove.sid}.example.test`); // (another server that takes them)
+  await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'inherit', list: [] } } });
+  const nobody = api(base, (await api(base).post('/api/v1/auth/register', { username: 'checker', password: 'correct horse battery' })).body.session);
+  assert.equal((await nobody.post('/api/v1/instance/originchats/check', {})).status, 403);
+  config.update({ originchats: { host: '' } });
+});
+
 test('whoever may not be here any more is out', async () => {
   const mist = await join(MIST), other = await connect();
   await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'none', list: [] } } });

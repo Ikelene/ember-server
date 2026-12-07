@@ -1,0 +1,27 @@
+# Caddy in front of Ember: `docker compose --profile caddy up -d` (see docker-compose.yml). It gets every certificate itself:
+#  - EMBER_DOMAIN, the homeserver's own address, gets one the usual way
+#  - each server's originChats address (like oc-s0123456789.example.org) gets its own the first time someone opens it,
+#    but only after Ember says it really is one of its servers (cert-check), so nobody can make it ask for names they pick
+# The only DNS it needs is one wildcard record (*.example.org) pointing at this machine. PROTOCOL.md §21.
+# EMBER_CADDY_ISSUER: acme (Let's Encrypt / ZeroSSL, the default) or internal (Caddy's own certificates: for when Cloudflare's
+# proxy is in front with SSL/TLS set to Full, Cloudflare shows people its own certificate)
+{
+	on_demand_tls {
+		ask http://ember:4100/api/v1/originchats/cert-check
+	}
+}
+
+{$EMBER_DOMAIN} {
+	tls {
+		issuer {$EMBER_CADDY_ISSUER:acme}
+	}
+	reverse_proxy ember:4100
+}
+
+https:// {
+	tls {
+		on_demand
+		issuer {$EMBER_CADDY_ISSUER:acme}
+	}
+	reverse_proxy ember:4100
+}
