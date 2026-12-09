@@ -336,7 +336,7 @@ test('review 4 + 5: an edit cannot add embeds without Embed links, nor other ser
   await assert.rejects(M.editMessage(m.id, me, 'now <:party:eOTHER9999>'), e => e.code === 'no_external_emojis');
 });
 
-test('review 6: without Read message history: no single-message fetch for bots, no starboard entries, a pin is only a flag, a reply has no preview', async () => {
+test('review 6: without Read message history: no single-message fetch for bots, a pin is only a flag, a reply has no preview', async () => {
   const chan = await newChannel('history');
   const first = (await post(owner, chan.cid, 'the earlier one')).body.message;
   await owner.a.put(OW(chan.cid, `/member/${encodeURIComponent(amy.user.id)}`), { deny: ['read_message_history'] });
@@ -355,12 +355,6 @@ test('review 6: without Read message history: no single-message fetch for bots, 
   await new Promise(r => setTimeout(r, 100));
   assert.ok(!wa.frames.some(f => f.type === 'chat_message_update' && f.message?.id === first.id));
   wa.close(); wb.close();
-  // starboard: amy does not get entries from a channel whose history she may not read
-  const board = await newChannel('stars', { type: 'starboard', config: { min: 1, watch: [chan.cid] } });
-  for (const who of [owner, ben]) await who.a.put(`/api/v1/messages/${first.id}/reactions/${encodeURIComponent('⭐')}`);
-  const forBen = (await ben.a.get(`/api/v1/channels/${board.cid}/starboard`)).body, forAmy = (await amy.a.get(`/api/v1/channels/${board.cid}/starboard`)).body;
-  assert.ok(forBen.recent.some(x => x.id === first.id), JSON.stringify(forBen).slice(0, 200));
-  assert.ok(!forAmy.recent.some(x => x.id === first.id));
 });
 
 test('review 8: manage_channel in one channel lets someone edit and delete that channel; a channel deny takes it from a manager', async () => {

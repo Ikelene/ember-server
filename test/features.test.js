@@ -45,14 +45,16 @@ test('channel types: validation, cleaning and who can post', async () => {
   assert.equal(link.body.channel.type, 'link');
   assert.deepEqual(link.body.channel.config, { url: 'https://example.com/x' });
   assert.equal((await mkChannel({ name: 'bad', type: 'link', config: { url: 'javascript:alert(1)' } })).body.error, 'bad_link');
+  // an old client's welcome channel is a text channel with the setting on (locked unless allow_chat)
   const welcome = (await mkChannel({ name: 'hello', type: 'welcome', config: { join: ['{user} is here', 'no placeholder'], leave: [], allow_chat: false } })).body.channel;
-  assert.deepEqual(welcome.config, { allow_chat: false, join: ['{user} is here'], leave: [] });
+  assert.equal(welcome.type, 'text'); assert.equal(welcome.locked, true); assert.equal(welcome.icon, 'door-open');
+  assert.deepEqual(welcome.config, { welcome: { enabled: true, join_message: '{user} is here\nno placeholder', leave_message: '' } });
   const logs = (await mkChannel({ name: 'logs', type: 'logs' })).body.channel; // (the old type: a text channel only managers and webhooks post in)
   assert.equal(logs.type, 'text'); assert.equal(logs.locked, true);
   assert.deepEqual(logs.config, {});
   const shop = (await mkChannel({ name: 'shop', type: 'roles' })).body.channel;
-  const board = (await mkChannel({ name: 'best', type: 'starboard', config: { watch: [general, voiceCh, 'nope'], min: 999 } })).body.channel;
-  assert.deepEqual(board.config, { watch: [general], min: 100 });
+  const board = (await mkChannel({ name: 'best', type: 'starboard', config: { watch: [general, voiceCh, 'nope'], min: 999 } })).body.channel; // (an old client: a locked text channel now)
+  assert.equal(board.type, 'text'); assert.equal(board.locked, true); assert.deepEqual(board.config, {});
   const mc = (await mkChannel({ name: 'mc', type: 'game' })).body.channel; // (the old type of Minecraft channels)
   assert.equal(mc.type, 'dynamic');
   assert.equal(mc.config.plugin, null);
@@ -66,13 +68,13 @@ test('channel types: validation, cleaning and who can post', async () => {
   assert.equal(own.find(c => c.name === 'logs').can_post, true);
   assert.equal(own.find(c => c.name === 'hello').can_post, true);
   assert.equal(own.find(c => c.name === 'links').can_post, false);
-  for (const c of [link.body.channel, shop, board]) assert.equal((await alice.a.post(`/api/v1/channels/${c.cid}/messages`, { message: 'hi' })).body.error, 'no_send_permission');
+  for (const c of [link.body.channel, shop]) assert.equal((await alice.a.post(`/api/v1/channels/${c.cid}/messages`, { message: 'hi' })).body.error, 'no_send_permission');
   assert.equal((await bob.a.post(`/api/v1/channels/${logs.cid}/messages`, { message: 'hi' })).status, 403);
   assert.equal((await alice.a.post(`/api/v1/channels/${logs.cid}/messages`, { message: 'deploy done' })).status, 200);
-  // welcome with allow_chat: anybody posts
-  assert.equal((await alice.a.patch(`/api/v1/channels/${welcome.cid}`, { config: { allow_chat: true, join: ['{user} is here'] } })).body.channel.config.allow_chat, true);
+  // unlocked: anybody posts
+  assert.equal((await alice.a.patch(`/api/v1/channels/${welcome.cid}`, { locked: false, config: { welcome: { enabled: true, join_message: '{user} is here' } } })).body.channel.locked, false);
   assert.equal((await bob.a.post(`/api/v1/channels/${welcome.cid}/messages`, { message: 'hello all' })).status, 200);
-  await alice.a.patch(`/api/v1/channels/${welcome.cid}`, { config: { allow_chat: false, join: ['{user} is here'] } });
+  await alice.a.patch(`/api/v1/channels/${welcome.cid}`, { locked: true });
   // join notices land in welcome channels
   const dave = await reg('dave');
   assert.equal((await dave.a.post(S('/join'))).status, 200);
@@ -126,32 +128,6 @@ test('roles shop: categories with a display style, order kept, a shop-only colou
   // an item pointing at a category that is gone falls back to no category
   const c2 = (await alice.a.patch(`/api/v1/channels/${shop}`, { config: { items: [{ rid: gamer.rid, cat: 'pings' }] } })).body.channel.config;
   assert.deepEqual(c2, { items: [{ rid: gamer.rid, price: 0, desc: '' }], categories: [] });
-});
-
-test('starboard: a message joins the board at the threshold, stays, and counts keep updating', async () => {
-  const board = (await alice.a.get(S(''))).body.channels.find(c => c.type === 'starboard').cid;
-  assert.equal((await alice.a.patch(`/api/v1/channels/${board}`, { config: { watch: [], min: 2 } })).body.channel.config.min, 2);
-  const m = (await alice.a.post(`/api/v1/channels/${general}/messages`, { message: 'a great message' })).body.message;
-  const star = (u, on = true) => (on ? u.a.put : u.a.del)(`/api/v1/messages/${m.id}/reactions/${encodeURIComponent('\u2b50')}`);
-  await star(bob);
-  assert.equal((await alice.a.get(`/api/v1/channels/${board}/starboard`)).body.total, 0);
-  await star(carol);
-  const added = await wa.waitFor(f => f.type === 'chat_starboard' && f.id === m.id);
-  assert.deepEqual({ ...added }, { type: 'chat_starboard', server: sid, channel: board, id: m.id, stars: 2, added: true });
-  const v = (await bob.a.get(`/api/v1/channels/${board}/starboard`)).body;
-  assert.equal(v.total, 1); assert.equal(v.min, 2);
-  assert.equal(v.recent[0].id, m.id); assert.equal(v.recent[0].stars, 2); assert.equal(v.recent[0].starred, true); assert.equal(v.recent[0].channel_name, 'general');
-  assert.equal(v.top[0].id, m.id);
-  assert.equal(v.throwback.id, m.id);
-  await star(alice);
-  const upd = await wa.waitFor(f => f.type === 'chat_starboard' && f.id === m.id && f.stars === 3);
-  assert.equal(upd.added, undefined);
-  await star(alice, false); await star(bob, false); await star(carol, false);
-  assert.equal((await bob.a.get(`/api/v1/channels/${board}/starboard`)).body.total, 1); // it stays
-  assert.equal((await bob.a.get(`/api/v1/channels/${general}/starboard`)).body.error, 'not_a_starboard');
-  // deleting the message takes it off the board
-  await alice.a.del(`/api/v1/messages/${m.id}`);
-  assert.equal((await bob.a.get(`/api/v1/channels/${board}/starboard`)).body.total, 0);
 });
 
 test('webhooks: manage, execute with the token, embeds, files, rate limit', async () => {

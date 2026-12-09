@@ -125,7 +125,7 @@ class Space {
     }
     return (this._chans = out);
   }
-  static shown(ch) { return ['text', 'welcome', 'link'].includes(ch.type || 'text') || (ch.type === 'dynamic' && C().cfgOf(ch).mode === 'chat'); } // (a plugin's page can't be drawn there, and forums have no place there yet)
+  static shown(ch) { return ['text', 'link'].includes(ch.type || 'text') || (ch.type === 'dynamic' && C().cfgOf(ch).mode === 'chat'); } // (a plugin's page can't be drawn there, and forums have no place there yet)
   static talks(ch) { return Space.shown(ch) && ch.type !== 'link'; }
   // a channel of that name that this member can see and read there, or null
   channel(name, uid) {

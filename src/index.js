@@ -12,6 +12,7 @@ const pkg = require('../package.json');
 async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) {
   config.init({ dataDir, port: port === undefined ? undefined : port || undefined });
   db.open();
+  require('./communities').convertLegacyTypes(); // welcome / starboard channels are text channels now (PROTOCOL §6.1)
   require('./public-url').checkPublicUrl(); // a new EMBER_PUBLIC_URL (a hosted server moved): stored urls on the old origin follow
   const setup = require('./setup');
   const gateway = require('./gateway');

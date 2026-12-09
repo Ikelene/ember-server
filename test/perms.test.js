@@ -82,19 +82,17 @@ test('hierarchy: topPosition, role management, grantable clamps', () => {
   assert.equal(grantable(0, mine, P.BAN | P.KICK), P.BAN);
 });
 
-test('canPost by channel type: roles / link / voice / starboard, forum never; welcome and locked need Manage messages', () => {
+test('canPost by channel type: roles / link / voice, forum never; locked needs Manage messages; a bot may post in its own read-only chat', () => {
   const b = base([]), bm = base([2]), ch = (b, ids = []) => channelPerms(b, { everyoneId: 1, roleIds: new Set(ids) });
-  for (const type of ['roles', 'link', 'voice', 'starboard', 'forum', 'dynamic']) {
+  for (const type of ['roles', 'link', 'voice', 'forum', 'dynamic']) {
     assert.equal(canPost({ type, locked: 0 }, b, ch(b)), false, type);
     assert.equal(canPost({ type, locked: 0 }, ALL_PERMS, ch(ALL_PERMS)), false, type + ' (owner)');
   }
   const dyn = o => ({ type: 'dynamic', locked: 0, config: { plugin: 'g0', mode: 'chat', access: 'everyone', ...o } }); // a dynamic one takes messages while its plugin shows a chat
   assert.deepEqual([{}, { readonly: true }, { mode: 'ui' }, { plugin: null }].map(o => canPost(dyn(o), b, ch(b))), [true, false, false, false]);
-  assert.equal(canPost({ type: 'welcome', locked: 0, config: '{}' }, b, ch(b)), false);
-  assert.equal(canPost({ type: 'welcome', locked: 0, config: '{}' }, bm, ch(bm, [2])), true);
-  assert.equal(canPost({ type: 'welcome', locked: 0, config: '{"allow_chat":true}' }, b, ch(b)), true);
-  assert.equal(canPost({ type: 'welcome', locked: 0, config: { allow_chat: true } }, b, ch(b)), true);
-  assert.equal(canPost({ type: 'welcome', locked: 1, config: '{"allow_chat":true}' }, b, ch(b)), false);
-  assert.equal(canPost({ type: 'welcome', config: 'not json' }, b, ch(b)), false);
+  assert.equal(canPost({ type: 'text', locked: 1 }, b, ch(b)), false);
+  assert.equal(canPost({ type: 'text', locked: 1 }, bm, ch(bm, [2])), true);
+  assert.equal(canPost(dyn({ readonly: true }), b, ch(b), true, true), true); // (the bot that draws it)
+  assert.equal(canPost(dyn({ mode: 'ui' }), b, ch(b), true, true), false);
   assert.equal(canPost({ type: 'text', locked: 0 }, b, ch(b)), true);
 });

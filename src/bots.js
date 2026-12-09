@@ -226,7 +226,10 @@ function memberNames(communityId) {
 // messages from this moment on carry <@principal> / <#cid> tokens; before it a plain @name was a mention
 const TOKENS_SINCE = Date.parse('2026-11-17T00:00:00Z');
 // an Ember message view -> a Discord message object
-function messageObj(m, c, snap) {
+// the key a reaction is counted under: the character, or c:<eid> for a custom emoji
+const reactKey = raw => { const e = /^(?:c:)?(e[0-9a-f]{10})$/.exec(raw)?.[1] || /^<a?:\w{1,32}:(e[0-9a-f]{10})>$/.exec(raw)?.[1] || /^\w{1,32}:(e[0-9a-f]{10})$/.exec(raw)?.[1]; return e ? 'c:' + e : raw; };
+// viewer (a bot's user row, REST only): reactions say `me` for it
+function messageObj(m, c, snap, viewer = null) {
   const ch = snap.byCid(m.channel);
   const names = memberNames(c.id), mentions = [];
   const addMention = (id, name, kind) => { if (!mentions.some(x => x.id === String(id))) mentions.push({ id: String(id), username: name, global_name: name, bot: kind === 'bot' }); };
@@ -249,6 +252,7 @@ function messageObj(m, c, snap) {
   }
   content = content
     .replace(/<@&(r[0-9a-f]{10})>/g, (all, rid) => { const r = snap.roles.find(x => x.rid === rid); return r ? `<@&${ROLE_BASE + r.id}>` : all; });
+  const mine = viewer && m.reactions?.length ? new Set(db.all('SELECT emoji FROM reactions WHERE message_id = ? AND user_id = ?', Number(m.id), viewer.id).map(r => reactKey(r.emoji))) : null;
   const au = m.author, auId = au?.id ? uidOf(au.id) : null;
   const author = au ? (auId ? userObj({ ...au, id: auId }) : { id: '0', username: au.username, global_name: au.username, discriminator: '0', avatar: null, avatar_url: au.pfp || null, bot: !!au.webhook })
     : { id: '0', username: 'Ember', bot: true };
@@ -259,7 +263,10 @@ function messageObj(m, c, snap) {
     attachments: (m.attachments || []).map((a, i) => ({ id: String(i), filename: a.name || String(a.url).split('?')[0].split('/').pop(), url: a.url, proxy_url: a.url, size: a.size || 0, content_type: mimeOf(a), width: a.width, height: a.height })),
     embeds: m.embeds || [], pinned: !!m.pinned, tts: false, components: m.components || [], ...(m.app?.ui ? { ui: m.app.ui } : {}), ...(m.poll ? { poll: require('./polls').toBot(m.poll, content) } : {}), ...(m.captcha ? { captcha: captchaObj(m.captcha) } : {}), application_id: au?.kind === 'bot' && auId ? String(auId) : undefined,
     ...(m.interaction ? { interaction: { id: m.interaction.id, type: m.interaction.type, name: m.interaction.name, user: m.interaction.user ? { id: String(uidOf(m.interaction.user.id) || 0), username: m.interaction.user.username } : undefined }, interaction_metadata: { id: m.interaction.id, type: m.interaction.type } } : {}),
-    reactions: (m.reactions || []).map(x => { const cm = /^<a?:(\w+):(e[0-9a-f]{10})>$/.exec(x.emoji); return { emoji: cm ? { id: cm[2], name: cm[1] } : { id: null, name: x.emoji }, count: x.count, me: false }; }),
+    reactions: (m.reactions || []).map(x => {
+      const id = /^c:(e[0-9a-f]{10})$/.exec(x.emoji)?.[1] || /^<a?:\w+:(e[0-9a-f]{10})>$/.exec(x.emoji)?.[1];
+      return { emoji: id ? { id, name: x.name || /^<a?:(\w+):/.exec(x.emoji)?.[1] || 'emoji' } : { id: null, name: x.emoji }, count: x.count, me: mine ? mine.has(x.emoji) : false };
+    }),
     timestamp: new Date(m.created_at).toISOString(), edited_timestamp: m.edited_at ? new Date(m.edited_at).toISOString() : null,
     member: auId ? { roles: [...snap.roleIds(auId)].map(id => String(ROLE_BASE + id)), nick: snap.nick(auId) } : undefined,
     channel_name: ch?.name, guild_name: c.name, [BOT_API.extra]: { cid: m.channel, sid: c.sid, bridge: au?.bridge || undefined },

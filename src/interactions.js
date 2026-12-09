@@ -228,13 +228,17 @@ async function callback(id, token, body, files) {
   const it = find(id, token);
   await answer(it, body, files);
   // a part under a message (runUi): whoever pressed it is waiting for { toast, errors, reset }
-  it.settle?.(require('./plugins/gateway').resultOf(body?.data));
+  it.settle?.({ ...require('./plugins/gateway').resultOf(body?.data), view: body?.data?.view }); // (view: a channel's parts, PROTOCOL §18.13)
 }
 async function answer(it, body, files) {
   if (it.acked) throw err('already_acknowledged', 400);
   const type = Number(body?.type), data = body?.data;
-  const ok = it.type === 4 ? [8] : it.message ? [4, 5, 6, 7, 9] : [4, 5, 9];
+  const ok = it.type === 4 ? [8] : it.message || it.channelUi ? [4, 5, 6, 7, 9] : [4, 5, 9];
   if (!ok.includes(type)) throw err('invalid_form_body', 400, { message: 'Invalid Form Body: type: this interaction cannot be answered like that' });
+  if (it.channelUi && type !== 9) { // a channel has no message to change: 6 and 7 just answer (data.view / toast / errors say the rest), 4 and 5 are private replies
+    if (type === 6 || type === 7) { it.acked = true; return; }
+    if (!(Number(data?.flags) & EPHEMERAL)) throw err('invalid_form_body', 400, { message: 'Invalid Form Body: a channel can only be answered with a private (ephemeral) message' });
+  }
   if (type === 8) {
     const choices = (Array.isArray(data?.choices) ? data.choices : []).slice(0, 25).map(x => ({ name: String(x?.name ?? '').slice(0, 100), value: typeof x?.value === 'number' ? x.value : String(x?.value ?? '').slice(0, 100) })).filter(x => x.name);
     it.acked = true;
@@ -456,6 +460,22 @@ async function runUi(me, id, body) {
   return { ok: r.ok, toast: r.toast, errors: r.errors, reset: r.reset };
 }
 
+// something pressed in a channel a bot draws (PROTOCOL §18.13): the bot gets the same button interaction, without a message, and
+// answers it like one (6 / 7 with data.toast, data.errors, data.reset and data.view for a personal view). -> { ok, toast, errors, reset, view } or { error }
+async function runChannelUi(me, c, snap, ch, bot, hit, { personal = false } = {}) {
+  limitFor(me);
+  const until = MOD().timeoutUntil(c, me.id);
+  if (until) throw err('timed_out', 403, { until });
+  const it = open({ bot, c, ch, user: me, type: 3, name: hit.id });
+  it.channelUi = true;
+  const done = new Promise(resolve => { it.settle = resolve; });
+  const ui = { id: hit.id, value: hit.value, values: hit.values, ...(personal ? { personal: true } : {}) };
+  try { send(it, basePayload(it, c, snap, ch, me, bot, 3, { custom_id: hit.id, component_type: 2, ui }), bot); } catch (e) { if (e.code === 'bot_offline') return { error: 'offline' }; throw e; }
+  armAck(it);
+  const r = await done;
+  return r.late ? { error: 'timeout' } : r;
+}
+
 async function runModal(me, c, snap, ch, body) {
   const source = live.get(String(body.source));
   if (!source || source.userId !== me.id || !source.modal || source.modalUsed) throw err('unknown_interaction', 404);
@@ -492,4 +512,4 @@ function dismiss(me, id) {
   if (it && it.userId === me.id) { it.eph.delete(String(id)); ephIndex.delete(String(id)); }
 }
 
-module.exports = { invoke, runUi, callback, followup, getMessage, editFollowup, deleteFollowup, uploadBytes, webhookUploadBytes, start, stop, dismiss, _live: live };
+module.exports = { invoke, runUi, runChannelUi, callback, followup, getMessage, editFollowup, deleteFollowup, uploadBytes, webhookUploadBytes, start, stop, dismiss, _live: live };

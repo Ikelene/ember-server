@@ -14,18 +14,24 @@ const { err, clean, randId, now } = require('./util');
 
 const LIMITS = { joined: 100, channels: 60, members: 5000, roles: 100, emojis: 100, stickers: 30 };
 // `game` = an Ember Link (Minecraft) channel, src/game; a `logs` channel may also be a CloudLink bridge, src/bridge/cloudlink.js
-const CHANNEL_TYPES = ['text', 'forum', 'roles', 'welcome', 'link', 'voice', 'starboard', 'dynamic'];
-// types that are gone: 'logs' is a text channel only managers (and webhooks) post in, 'game' is a dynamic one (PROTOCOL §6.1).
-// Older clients, bots and exports still say them. -> the body with the type of today, or the body as it was
+const CHANNEL_TYPES = ['text', 'forum', 'roles', 'link', 'voice', 'dynamic'];
+// types that are gone: 'logs' is a text channel only managers (and webhooks) post in, 'game' is a dynamic one, 'welcome' is a text
+// channel with config.welcome on, 'starboard' a locked text channel (PROTOCOL §6.1). Older clients, bots and exports still say them.
+// -> the body with the type of today, or the body as it was
 function modernType(b) {
+  if (b?.type === 'welcome') {
+    const old = b.config && typeof b.config === 'object' ? b.config : {};
+    const lines = l => (Array.isArray(l) ? l : []).map(x => String(x ?? '').trim()).filter(Boolean).join('\n');
+    return { ...b, type: 'text', locked: !old.allow_chat, icon: b.icon === undefined ? 'door-open' : b.icon, config: { welcome: { enabled: true, join_message: lines(old.join), leave_message: lines(old.leave) } } };
+  }
+  if (b?.type === 'starboard') return { ...b, type: 'text', locked: true, icon: b.icon === undefined ? 'star' : b.icon, config: {} };
   if (b?.type === 'logs') return { ...b, type: 'text', locked: b.config?.mode === 'cloudlink' ? !!b.locked : true };
   if (b?.type === 'game') return { ...b, type: 'dynamic' };
   return b || {};
 }
 const SHOP_CATS = 10, SHOP_STYLES = ['cards', 'buttons']; // roles shop categories and how each one is drawn
-const STAR_SKIP = ['starboard', 'voice', 'link', 'roles', 'dynamic']; // channels a starboard can't watch
 const identity = require('./identity');
-const CHANNEL_ICONS = ['hash', 'megaphone', 'lock', 'message-circle', 'gamepad-2', 'music', 'image', 'code', 'bug', 'lightbulb', 'help-circle', 'star', 'heart', 'book-open', 'coffee', 'sparkles', 'trophy', 'video', 'palette', 'terminal', 'globe', 'bell', 'shield', 'rocket', 'scroll-text', 'smile', 'flame', 'zap', 'gift', 'pin'];
+const CHANNEL_ICONS = ['hash', 'megaphone', 'lock', 'message-circle', 'gamepad-2', 'music', 'image', 'code', 'bug', 'lightbulb', 'help-circle', 'star', 'door-open', 'heart', 'book-open', 'coffee', 'sparkles', 'trophy', 'video', 'palette', 'terminal', 'globe', 'bell', 'shield', 'rocket', 'scroll-text', 'smile', 'flame', 'zap', 'gift', 'pin'];
 // no look-alikes (0/O/o, 1/I/l): codes get read out and typed. Older codes keep working.
 const INVITE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz';
 const inviteCode = () => Array.from({ length: 8 }, () => INVITE_CHARS[crypto.randomInt(INVITE_CHARS.length)]).join('');
@@ -104,7 +110,7 @@ class Snap {
     const g = perms.gameView(ch, this.perms(uid)); // Ember Link console / not-set-up channels
     return g !== null ? g : perms.canView(this.perms(uid), this.chPerms(ch, uid), true);
   }
-  canPost(ch, uid) { return (ch.parent_id == null || this.canView(ch, uid)) && perms.canPost(ch, this.perms(uid), this.chPerms(ch, uid), this.isMember(uid)); }
+  canPost(ch, uid) { return (ch.parent_id == null || this.canView(ch, uid)) && perms.canPost(ch, this.perms(uid), this.chPerms(ch, uid), this.isMember(uid), ch.type === 'dynamic' && cfgOf(ch).bot === uid); }
   top(uid) { return perms.topPosition(this.roles, this.roleIds(uid), this.isOwner(uid)); }
   can(uid, bit) { return (this.perms(uid) & bit) === bit; }
   visible(uid) { return this.channels.filter(ch => this.canView(ch, uid)); }
@@ -206,17 +212,15 @@ function serverView(c, snap, me) {
   };
 }
 const FORUMS = () => require('./forums');
-const starMin = cfg => Math.min(Math.max(Math.trunc(Number(cfg.min) || 3), 1), 100);
 function publicConfig(ch, snap) {
   const cfg = cfgOf(ch);
   if (ch.type === 'voice') return { allow_call_in: !!cfg.allow_call_in, user_limit: Number(cfg.user_limit) || 0 };
   if (ch.type === 'link') return { url: cfg.url || '' };
   if (ch.type === 'roles') return { items: (cfg.items || []).filter(i => snap.roles.some(r => r.rid === i.rid)), categories: cfg.categories || [] };
-  if (ch.type === 'welcome') return { allow_chat: !!cfg.allow_chat, join: cfg.join || [], leave: cfg.leave || [] };
-  if (ch.type === 'starboard') return { watch: (cfg.watch || []).filter(cid => snap.channels.some(x => x.cid === cid)), min: starMin(cfg) };
   if (ch.type === 'forum') return { tags: FORUMS().tagsOf(ch) };
   if (ch.type === 'dynamic') return require('./plugins/plugins').publicChannelConfig(ch); // a plugin draws it (PROTOCOL §18)
-  return require('./bridge/cloudlink').publicChannelConfig(ch); // text: {}, or the CloudLink bridge settings
+  const w = welcomeOf(cfg); // text: the welcome setting (left out while it is off and empty), + the CloudLink bridge settings
+  return { ...require('./bridge/cloudlink').publicChannelConfig(ch), ...(w.enabled || w.join_message || w.leave_message ? { welcome: w } : {}) };
 }
 // the role overwrites that apply (older clients read these), and all of them in the full shape (PROTOCOL §6.5)
 function overwritesOf(snap, ch) {
@@ -520,14 +524,14 @@ function memberChanged(c, userId, what) {
   gateway.emit(c.id, { type: 'chat_member_update', server: c.sid, user_id: u?.principal || String(userId), username: u?.username, member: u ? memberView(snap, u) : null, change: what, member_count: memberCount(c.id) });
   if (what === 'joined' || what === 'left') { try { welcomeMessage(c, userId, what); } catch (e) { console.error('[communities] welcome', e.message); } }
 }
-// join / leave notices in every "welcome" channel
+// join / leave notices in every text channel with config.welcome.enabled (PROTOCOL §6.1)
 function welcomeMessage(c, userId, what) {
-  const snap = snapOf(c), list = snap.channels.filter(ch => ch.type === 'welcome');
+  const snap = snapOf(c), list = snap.channels.filter(ch => (ch.type || 'text') === 'text' && welcomeOf(cfgOf(ch)).enabled);
   const u = list.length && auth.userById(userId);
   if (!u) return;
   for (const ch of list) {
-    const cfg = cfgOf(ch), own = what === 'joined' ? cfg.join : cfg.leave;
-    const pool = own?.length ? own : what === 'joined' ? identity.DEFAULT_JOIN : identity.DEFAULT_LEAVE;
+    const w = welcomeOf(cfgOf(ch)), own = linesOf(what === 'joined' ? w.join_message : w.leave_message);
+    const pool = own.length ? own : what === 'joined' ? identity.DEFAULT_JOIN : identity.DEFAULT_LEAVE;
     const parts = identity.partsFor(pool[Math.floor(Math.random() * pool.length)], { server: c.name, count: memberCount(c.id) });
     require('./messages').systemMessage({ ch, c, snap }, identity.renderParts(parts, u.username), { sysKind: what === 'joined' ? 'join' : 'leave', subjectId: u.id, subjectParts: parts });
   }
@@ -739,12 +743,48 @@ function channelIcon(v) {
   if (CHANNEL_ICONS.includes(v)) return v;
   return v.startsWith(instanceOrigin() + '/uploads/') ? v.slice(0, 512) : null;
 }
-const templateList = v => (Array.isArray(v) ? v : []).map(t => clean(t, 200)).filter(t => t.includes('{user}')).slice(0, 20);
+// a text channel's welcome setting: { enabled, join_message, leave_message } - one template per line, a random line is posted;
+// placeholders {user} (mention), {server}, {count}; empty = the default texts. Stored in config.welcome
+const WELCOME_MAX = 500;
+const linesOf = s => String(s || '').split('\n').map(x => x.trim()).filter(Boolean);
+const welcomeOf = cfg => ({ enabled: !!cfg?.welcome?.enabled, join_message: String(cfg?.welcome?.join_message || ''), leave_message: String(cfg?.welcome?.leave_message || '') });
+// at boot: channels of the types that are gone become what replaced them (safe to run again; PROTOCOL §6.1)
+//  welcome   -> text, welcome on with its join / leave templates (one per line), keeps its icon (door-open when it had none),
+//               locked unless it let everyone chat
+//  starboard -> a plain locked text channel (its messages stay; a bot draws the starboard now, PROTOCOL §18.13)
+function convertLegacyTypes() {
+  let welcome = 0, starboard = 0;
+  db.tx(() => {
+    for (const ch of db.all("SELECT * FROM channels WHERE type = 'welcome'")) {
+      const old = cfgOf(ch), lines = l => (Array.isArray(l) ? l : []).map(x => String(x ?? '').trim()).filter(Boolean).join('\n');
+      const cfg = { welcome: { enabled: true, join_message: lines(old.join), leave_message: lines(old.leave) } };
+      db.run("UPDATE channels SET type = 'text', locked = ?, icon = COALESCE(icon, 'door-open'), config = ? WHERE id = ?", old.allow_chat ? ch.locked : 1, JSON.stringify(cfg), ch.id);
+      welcome++;
+    }
+    starboard = db.run("UPDATE channels SET type = 'text', locked = 1, icon = COALESCE(icon, 'star'), config = '{}' WHERE type = 'starboard'").changes;
+  });
+  if (welcome || starboard) console.log(`[communities] converted ${welcome} welcome and ${starboard} starboard channel(s) to text channels`);
+  return { welcome, starboard };
+}
+function cleanWelcome(raw, prev) {
+  if (raw === undefined) return prev; // (not sent: it stays as it is)
+  if (!raw || typeof raw !== 'object') return { enabled: false, join_message: prev.join_message, leave_message: prev.leave_message };
+  const msg = (v, old) => {
+    if (v === undefined || v === null) return old;
+    const t = String(v).replace(/\r\n?/g, '\n').trim();
+    if (t.length > Math.max(WELCOME_MAX, old.length)) throw err('welcome_message_too_long'); // (what is stored already always stays editable)
+    return t;
+  };
+  return { enabled: !!raw.enabled, join_message: msg(raw.join_message, prev.join_message), leave_message: msg(raw.leave_message, prev.leave_message) };
+}
 // what someone with Manage channels sent -> what gets stored (shop roles need Manage roles + to sit below you)
 // current = the channel row being edited (null when creating)
 function cleanConfig(type, raw, snap, me, current = null) {
   raw = raw && typeof raw === 'object' ? raw : {};
-  if (type === 'text') return require('./bridge/cloudlink').cleanChannelConfig(raw, snap, me, current); // {}, or a CloudLink bridge
+  if (type === 'text') { // the welcome setting, + a CloudLink bridge
+    const welcome = cleanWelcome(raw.welcome, welcomeOf(current && current.type === 'text' ? cfgOf(current) : {}));
+    return { ...require('./bridge/cloudlink').cleanChannelConfig(raw, snap, me, current), ...(welcome.enabled || welcome.join_message || welcome.leave_message ? { welcome } : {}) };
+  }
   if (type === 'forum') return { tags: FORUMS().cleanTags(raw.tags) };
   if (type === 'dynamic') return require('./plugins/plugins').cleanChannelConfig(raw, snap, me, current); // which plugin draws it
   if (type === 'voice') return { allow_call_in: !!raw.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(raw.user_limit) || 0), 0), 99) };
@@ -752,11 +792,6 @@ function cleanConfig(type, raw, snap, me, current = null) {
     const url = String(raw.url || '').trim().slice(0, 500);
     if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(url)) throw err('bad_link');
     return { url };
-  }
-  if (type === 'welcome') return { allow_chat: !!raw.allow_chat, join: templateList(raw.join), leave: templateList(raw.leave) };
-  if (type === 'starboard') {
-    const watch = [...new Set((Array.isArray(raw.watch) ? raw.watch : []).map(String))].filter(cid => { const c = snap.channels.find(x => x.cid === cid); return c && !STAR_SKIP.includes(c.type); }).slice(0, 50);
-    return { watch, min: starMin(raw) };
   }
   if (type === 'roles') {
     const mine = snap.top(me.id), items = [];
@@ -1265,6 +1300,6 @@ module.exports = { linkInfo,
   findInvite, inviteInfo, listInvites, createInvite, deleteInvite, joinServer, listRequests, resolveRequest,
   channelName, createChannel, updateChannel, deleteChannel, setChannelPerms, setLayout, renameCategoryRoute, keepOwnOverwrites, viewFor, viewForWire, channelsChanged, onChannelsChanged, setCategories,
   createRole, updateRole, deleteRole, orderRoles, setMemberRole, setRoleIcon,
-  listEmojis, allEmojis, createEmoji, renameEmoji, deleteEmoji, emojiView, listStickers, allStickers, createSticker, renameSticker, deleteSticker, stickerView, emojiInfo, shopView, shopRole, welcomeMessage, cleanConfig, cleanTemplates: templateList,
+  listEmojis, allEmojis, createEmoji, renameEmoji, deleteEmoji, emojiView, listStickers, allStickers, createSticker, renameSticker, deleteSticker, stickerView, emojiInfo, shopView, shopRole, welcomeMessage, welcomeOf, cleanWelcome, convertLegacyTypes, cleanConfig,
   identities, getSettings, setSettings, SETTING_DEFAULTS, notifyList, setNotify, instanceOrigin,
 };
