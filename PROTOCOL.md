@@ -151,6 +151,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
 - `accounts` and `login` are the homeserver's account settings and where to sign in (§4a); `login` is only there when accounts are hosted here. `accounts_mode` and `registration` stay for old clients.
 - `features.signing` is false in local mode. `features.youtube` is true only when the optional yt-dlp player works (§15).
 - `features.emoji_links`: this homeserver answers `GET /emojis/<eid>`; `features.emoji_numbers`: also with the id as a number (§6.1.2).
+- `features.welcome_toggle` (§6.1): welcome and leave messages are a setting of text channels (there are no `welcome` or `starboard` types).
 - `features.dynamic_ui` is the version of §18 (plugins, also Ember Link); `features.bridges` says which bridge bots the owner has configured (§16; CloudLink needs none, §17).
 - `protocol` stays `1` for old clients; `protocol_version: 2` says the homeserver hosts many servers (§5a).
 - `homeserver` is the homeserver itself: its `domain` (the part after `@` in a server address) and its own `name` / `description` / `icon_url` (the same values as the top-level ones).
@@ -1012,14 +1013,13 @@ Also ported from Nookara with the same paths and shapes (details in the sections
 |---|---|
 | Channel types (§6.1) | `POST /servers/:sid/channels` and `PATCH /channels/:cid` accept `type` + `config` |
 | Roles shop | `GET /channels/:cid/shop`, `POST/DELETE /channels/:cid/shop/:rid`, `GET /channels/:cid/shop/:rid/status` (paid roles, §6.1) |
-| Starboard | `GET /channels/:cid/starboard[?before=<starred_at>]` |
 | Webhooks (§13) | `GET/POST /channels/:cid/webhooks`, `PATCH/DELETE /hooks/:wid`, `POST /hooks/:wid/avatar`; execute: `/webhooks/:wid/:token` |
 | Soundboard (§6.2) | `GET /sounds`, `GET/POST /servers/:sid/sounds`, `PATCH/DELETE /servers/:sid/sounds/:id` |
 | Link previews (§6.3) | `GET /unfurl?url=` |
 | Bots (§14) | `GET/POST /bots`, `GET /bots/by-name/:username`, `POST /bots/by-name/:username/add`, `PATCH/DELETE /bots/:id`, `POST /bots/:id/avatar`, `POST /bots/:id/token` |
 | Slash commands (§14.2) | `GET /servers/:sid/commands`, `POST /servers/:sid/interactions`, `DELETE /servers/:sid/interactions/messages/:id`, `GET /servers/:sid/commands/manage`, `PUT /servers/:sid/commands/permissions` |
 | Notifications | `GET /notify`, `PUT /notify/:target` (`{ level: default|all|mentions|none, mute_minutes: 0 unmute | -1 forever | n, push }`) |
-| Search | `GET /servers/:sid/search?q=` with `from:name`, `in:channel`, `has:image|video|file|link|embed|sound|audio` (voice, link, roles-shop and starboard channels are never searched) |
+| Search | `GET /servers/:sid/search?q=` with `from:name`, `in:channel`, `has:image|video|file|link|embed|sound|audio` (voice, link and roles-shop channels are never searched) |
 | Emojis | `GET /emojis/:eid/info` |
 | YouTube (§15) | `POST /yt/:id/prepare`, `GET /yt/:id/status`, `POST /yt/:id/save`, `GET /yt/stream/:id` |
 | Discord / Fluxer bridge (§16) | `GET/PATCH /bridge/settings`, `GET /bridge/platforms`, `GET /bridge/:platform/guilds`, `GET/PUT/PATCH/DELETE /bridge/servers/:sid`, `PUT /bridge/servers/:sid/channels/:cid` |
@@ -1029,20 +1029,22 @@ Also ported from Nookara with the same paths and shapes (details in the sections
 
 ### 6.1 Channel types
 
-`type` is one of `text`, `voice`, `forum` (§6.8), `roles`, `welcome`, `link`, `starboard`, `dynamic` (drawn by a plugin, §18). Two older names still work when a channel is made: `logs` is a `text` channel with `locked: true`, `game` a `dynamic` one. Anything else is `text`. `config` is validated and cleaned per type (Manage channels; the response shows the cleaned value):
+`type` is one of `text`, `voice`, `forum` (§6.8), `roles`, `link`, `dynamic` (drawn by a plugin, §18). Older names still work when a channel is made: `logs` is a `text` channel with `locked: true`, `game` a `dynamic` one, `welcome` a `text` channel with `config.welcome.enabled` (locked unless the old `allow_chat` was set; its `join` / `leave` lists become lines of `join_message` / `leave_message`) and `starboard` a locked `text` channel. Anything else is `text`. `config` is validated and cleaned per type (Manage channels; the response shows the cleaned value):
 
 | type | `config` | posting |
 |---|---|---|
-| `text` | `{}` | needs Send (and not locked) |
+| `text` | `{ welcome?: { enabled, join_message, leave_message } }`, and the CloudLink settings (§17) | needs Send (and not locked) |
 | `voice` | `{ allow_call_in, user_limit 0–99 }` | no chat |
-| `welcome` | `{ allow_chat, join: [template…], leave: [template…] }`; a template contains `{user}` (and may use `{server}`, `{count}`), ≤ 20 of ≤ 200 chars, others are dropped | Manage messages, unless `allow_chat`; the instance posts a system line (`sys_kind` `join` / `leave`, with the `subject` account) here when someone joins or leaves, using the templates or a built-in default |
 | `link` | `{ url }` (http/https, else `400 bad_link`) | no chat |
 | `roles` | `{ items: [{ rid, price 0–1000000, desc ≤ 200, cat?, color? }] ≤ 25, categories?: [{ id (1–12 letters/digits), name ≤ 40, style: "cards" \| "buttons" }] ≤ 10 }`, roles must be below yours and not Administrator (`shop_admin_role`), needs Manage roles. Order is the array order. `cat` names a category (unknown ones are dropped: the role shows first, with no category); `color` (`#rrggbb`) is the role's colour in this shop only. `GET /channels/:cid/shop` returns `categories` and each item's `cat` / `color` | no chat |
-| `starboard` | `{ watch: [cid…] (none = every text/welcome channel), min 1–100 (default 3) }` | no chat |
 | `forum` | `{ tags: [{ id, name, color? }] }` (20); posts are in §6.8 | no chat of its own |
 | `dynamic` | `{ plugin, plugin_name, plugin_icon, app, mode, access, readonly }` (§18.10); no plugin = managers only, `access: "managers"` = Manage server only | while `mode` is `chat` and not `readonly` |
 
 A locked channel always needs Manage messages. `can_post` in `GET /servers/:sid` reflects all of this.
+
+**Welcome messages.** Any `text` channel can post join and leave notices: `config.welcome = { enabled, join_message, leave_message }`. Each message is up to 500 characters (`400 welcome_message_too_long`), one template per line, a random line is used each time; empty = the built-in default texts. Placeholders: `{user}` (the person: clients draw it as a mention), `{server}` (the server's name), `{count}` (the member count). When someone joins or leaves, every channel with `enabled` gets a system line (`sys_kind` `join` / `leave`, with the `subject` account). Several channels may have it on. `config.welcome` is left out of a channel's config while it is off and empty; a `PATCH` whose `config` has no `welcome` leaves the stored setting alone. `features.welcome_toggle: true` says the server works this way (clients then offer a switch in the text channel's settings instead of the `welcome` / `starboard` types).
+
+**Migration.** At start the server turns every `welcome` channel into a `text` channel with `config.welcome.enabled: true` (its custom messages carried over, its messages kept, `locked` unless it let everyone chat) and, when it had no icon of its own, `icon: "door-open"` (the icon the type had). Every `starboard` channel becomes a plain locked `text` channel (icon `star` when it had none) with its messages kept; the `chat_starboard` event and `GET /channels/:cid/starboard` are gone, and the starring behaviour with them. ⭐ is an ordinary reaction now. A bot can draw a starboard in a channel of its own: §18.13.
 
 **Roles shop.** `GET /channels/:cid/shop` → `{ items: [{ role, price, desc, has, owned, pending? }], balance: null, owner_free, payments: "velora" | "unavailable" | "velora_required" }` (`balance` is null: the instance has no credits; `owned` = free, you are the owner, or you bought it; `pending` = your open pay request for that role). `POST /channels/:cid/shop/:rid` (body `{ price? }`, the price the client showed: `409 price_changed` if it differs) self-assigns a free or already bought role. `DELETE` takes the role off. Both return the shop view and push `chat_member_update` + `chat_perms_changed`.
 
@@ -1051,8 +1053,6 @@ A locked channel always needs Manage messages. `can_post` in `GET /servers/:sid`
 **Reactions.** `PUT/DELETE /api/v1/messages/:id/reactions/:emoji` accepts Unicode emoji or a custom key `c:<eid>` (URL-encode the path segment). For compatibility, bare `eid`, `<:name:eid>` / `<a:name:eid>`, and `:name:` of the message's community are accepted. New custom reactions require an existing emoji belonging to that community; foreign/deleted IDs return `unknown_emoji`. Users must be community members able to view the message's channel. There are at most 20 distinct reactions per message; repeat PUT is idempotent.
 
 Message history/pins/search and `chat_reactions.reactions` return `{ emoji, count, users, user_ids }`. For custom reactions, `emoji` is always the stable key `c:<eid>`, with additional `{ emoji_id: <eid>, name, url, animated }`. `users` and `user_ids` contain the first 25 usernames/principals in reaction order. `GET /api/v1/messages/:id/reactions` returns everyone (up to 1000 per emoji) as `{ reactions: [{ emoji, count, users: [person] }] }` (same emoji keys and order; each person is the author shape: `id`, `kind`, `username`, `display_name`, `pfp`, `velora_id`), for anyone who can see the message. `chat_reactions.emoji` uses the same stable key. Render custom `url` as an image with `:name:` as its tooltip. A deleted emoji has `url: null` and a stored name fallback: show `:name:` and allow DELETE by stable key. Renaming never splits counts or prevents removal. Historical name-bearing storage tokens remain readable and exports keep their name snapshot; import remaps tokens to the imported emoji IDs. Unicode reactions and starboard behavior are unchanged.
-
-**Starboard.** The ⭐ reaction is the vote. When a message in a watched channel reaches `min` stars it is added to the board and stays (only deleting the message or channel removes it). `GET /channels/:cid/starboard` → `{ recent: [message + { channel_name, starred_at, stars, starred }], more, top, throwback, total, min, watching }`; `?before=<starred_at>` pages back and returns only `{ recent, more }`. Entries from channels you cannot see are left out.
 
 ### 6.1.2 Emoji links
 
@@ -1197,7 +1197,7 @@ Like Discord's. An **overwrite** is `{ type: "role" | "member", id, allow, deny 
 | `mention_everyone` | MENTION_EVERYONE 128 | `@everyone` / `@here` and roles that are not mentionable |
 | `manage_messages` | MANAGE_MESSAGES 64 | delete others' messages; pin |
 | `pin_messages` | PIN_MESSAGES | pin and unpin |
-| `read_message_history` | READ_HISTORY | history, pins, search and starboard entries (without it: `messages: []`, `read_history: false`). Live messages still arrive, but a reply comes with `reply: { id, earlier: true }` and no text of the earlier message. Edits of messages are not sent, and a pin comes only as `chat_message_pinned { server, channel, id, pinned }`. Bots get `403 missing_access` for one message, `MESSAGE_CREATE` with `referenced_message: null` (`message_reference` still names it) and no `MESSAGE_UPDATE` |
+| `read_message_history` | READ_HISTORY | history, pins and search (without it: `messages: []`, `read_history: false`). Live messages still arrive, but a reply comes with `reply: { id, earlier: true }` and no text of the earlier message. Edits of messages are not sent, and a pin comes only as `chat_message_pinned { server, channel, id, pinned }`. Bots get `403 missing_access` for one message, `MESSAGE_CREATE` with `referenced_message: null` (`message_reference` still names it) and no `MESSAGE_UPDATE` |
 | `use_external_emojis` | USE_EXTERNAL_EMOJIS | other servers' custom emojis in messages (`403 no_external_emojis { emojis }` otherwise) |
 | `connect` | CONNECT | join the voice channel |
 | `speak` | SPEAK | publish the microphone (`audio` track) |
@@ -1241,7 +1241,6 @@ The owner and Administrator skip all of it. Seeing is required for everything el
 - their channel lists, unread and mention counts, or `voice` state;
 - search, pins or history (`404 channel_not_found`);
 - message links (`link-info` answers `channel: null`);
-- starboard entries and their events;
 - gateway events, including typing and voice state;
 - notifications;
 - what bots get (bot channel objects carry Discord-shaped `permission_overwrites`, and the Discord permission bits include the new ones);
@@ -1390,7 +1389,6 @@ Connect to `ws(s)://INSTANCE/gateway`.
 - Replies and errors: `chat_ack`, `chat_error`, `chat_ephemeral`
 - Bots (§14.2): `chat_commands_update { server }`, `chat_interaction_message`, `chat_interaction_modal`
 - Mentions: `chat_mention { id, server, sid, channel, cid, from, pfp, body }`, sent only to the people a message pings who are online (their `@name`, a reply to them, `@everyone`, `@here` (online members only), a role they hold, or every message if their level is `all`), minus muted / `none` settings. Everyone else goes to the server-side `notifyOffline(userIds, payload)` hook, which pushes Nookara principals through Nookara (§12.3, §12.11).
-- Starboard: `chat_starboard { server, channel (the board), id (message), stars, added? }` when a watched message's stars change (`added: true` the moment it first lands on the board)
 - Voice: `chat_voice_state` and the rtc replies
 - Soundboard: the client sends `{ type: "voice_sound", sound: "<sound id>" }` while in a voice room (needs the `voice` scope); every socket in that room, the sender included, gets `{ type: "voice_sound", by: "<username>", channel: "<cid>", sound: { id, name, emoji, volume, duration, url } }`. Failures come back to the sender only as `{ type: "voice_sound_failed", reason }` with `not_in_voice`, `not_found`, `not_allowed`, `too_fast` (one sound per 1.2 s) or `insufficient_scope`.
 - Cross-server sounds: `sound` may instead be an object, the public view of a sound from another server (`{ name, emoji, volume, duration, url }` as `GET /sounds` lists it, taken from any instance or Nookara the user is signed in to). The instance does not fetch it: it checks the shape (an `http(s)` URL with no credentials or query, whose path is `/uploads/sounds/<id>.<mp3|wav|ogg|flac|m4a>`; name, volume 5-100 and duration up to 5.3 s are cleaned; custom emoji are dropped), applies the same membership, timeout and 1.2 s cooldown checks, and relays `voice_sound` with `sound: { id: null, external: true, name, emoji, volume, duration, url }`. Plain ids keep working unchanged. Clients should only play an external `url` whose origin they already trust (Nookara, an instance they are signed in to, or the room's own instance), so a stranger's URL never makes your client contact an unknown host.
@@ -1525,7 +1523,7 @@ Import rules:
 - `v:` principals keep their identity. `l:` principals from another instance become **name-only authors**: `author_name` and `author_avatar` are set and there is no account.
 - On a nookara-mode instance, members whose principal is `v:` are recreated as members with their roles.
 - `bots.jsonl`: the server's bots, one per line: `{ id, username, display_name, pfp, description, public, owner, owner_username, created_at, token_hashes, gallery?, commands }`. `token_hashes` (SHA-256 hex of the bot's tokens, never a token) is filled only when the exporter owns the bot or is an instance admin, and is used only by an admin's import (§5a "Bots move too").
-- Channel `config` of the typed channels (§6.1) is carried over: link `url`, welcome templates, starboard `watch` (channel ids remapped) and shop `items` (role ids remapped), forum tags, CloudLink settings of `text` channels (re-validated, at most 3) and what a plugin keeps with its `dynamic` channel (the plugin itself does not travel: it has to be linked and picked again). Forum posts travel with their messages.
+- Channel `config` of the typed channels (§6.1) is carried over: link `url`, the `welcome` setting of `text` channels and shop `items` (role ids remapped), forum tags, CloudLink settings of `text` channels (re-validated, at most 3) and what a plugin keeps with its `dynamic` channel (the plugin itself does not travel: it has to be linked and picked again). Forum posts travel with their messages.
 
 ---
 
@@ -2221,6 +2219,22 @@ Which plugin a channel has is its `config.plugin`: `PATCH /channels/:cid { confi
 | `plugin_linked` / `plugin_unlinked { server, plugin }` | the community's plugins changed |
 
 When `mode`, `access` or `readonly` change, `chat_channels_update` comes first, with each person's own `can_post`.
+
+### 18.13 Channels drawn by a bot
+
+A bot (`Authorization: Bot`) can make a `dynamic` channel and draw it itself, without a plugin connection: the bot account is the plugin. It needs **Manage channels** in the server. Paths are relative to `/bot/v1`, ids are the bot API's numbers (`cid` is Ember's own channel id, also given as `cid`).
+
+**Making channels.** `POST /guilds/:gid/channels { name, type: "dynamic" | 0, topic?, category?, parent_id?, position?, locked?, icon? }` → `201` a bot API channel object (`id`, `name`, `topic`, ...) plus `cid` and `ember_type`. `type: 0` (or `"text"`, or none) makes a text channel, `"dynamic"` one the bot draws; other types are `400`. `category` is a category name; `parent_id` is another channel's id and puts the new one in its category. Names are cleaned like any channel name, at most 25 dynamic channels per bot and server (`too_many_channels`). `config` of such a channel: `{ plugin: "b:<n>", bot: "b:<n>", plugin_name, plugin_icon, app: { id: "bot", name, icon }, mode, access, readonly }`; people can't link a plugin to it or take it from the bot. `access` starts as `"everyone"`.
+
+**Drawing.** `PUT /channels/:cid/view { view }` with a view as in §18.3 (48 KB) → `{ rev }`; a mistake is `400` with `path: reason` in `message`, and the last good view stays. `PUT … { view, user }` (a user id or principal) draws that person's own view instead (`view: null` takes it away; same hour limit as §18.3). `GET /channels/:cid/view` → `{ view, rev, state, mode, access, readonly }`. `PUT /channels/:cid/state { state }` keeps an object of at most 8 KB with the channel. `mode: "chat"` makes the channel an ordinary chat: the bot posts with `POST /channels/:cid/messages` as itself (also when `readonly` is on: only it writes then); in `mode: "ui"` there are no messages. These only work on channels this bot draws (`403 not_allowed` otherwise). People open it like any dynamic channel: `GET /api/v1/dynamic/channels/:cid` (§18.10), with `plugin: { iid: "b:<n>", name, icon, app }` and `online` = whether the bot has a gateway connection.
+
+**Actions.** What people press (§18.7) reaches the bot as an `INTERACTION_CREATE` of type `3` on its gateway, like a button of §14.3 but without a `message`: `{ id, type: 3, token, application_id, guild_id, channel_id, channel, member, data: { custom_id: <part id>, component_type: 2, ui: { id, value, values, personal? } } }` (`ui.personal`: pressed in the person's personal view). The homeserver has already checked the inputs. The bot answers within 3 seconds with `POST /interactions/:id/:token/callback { type, data }`: `6` or `7` answer (there is no message to change), `9` opens a modal, `4` / `5` are allowed only as a private reply (`flags: 64`). `data` may carry `toast` (text or `{ text, tone }`), `errors: { <input id>: text }`, `reset: true`, `ok: false` (as in §18.7), and `view`: a personal view for that person (`null` closes theirs). The person's `POST /dynamic/channels/:cid/action` is answered with `{ ok, toast?, errors?, reset? }`, or `409 plugin_offline` (the bot has no gateway) / `504 plugin_timeout`.
+
+**Deleting.** `DELETE /channels/:cid` (`204`): a channel the bot draws, or any channel it can see when it has Manage channels.
+
+**Reactions.** `GET /channels/:cid/messages/:mid` and the message list carry `reactions: [{ emoji: { name, id }, count, me }]` (`id` is the custom emoji's id, `null` for Unicode; `me`: the bot reacted). `GET /channels/:cid/messages/:mid/reactions/:emoji[?limit=1-100&after=<user id>]` (URL-encode the emoji; `name:eid` or `c:eid` for a custom one) → the users who reacted with it, in the order they did, as bot API user objects (needs Read message history). `MESSAGE_REACTION_ADD / REMOVE` arrive on the gateway as before.
+
+**A starboard.** Starring is only a reaction (§6.1); the Starboard bot reads `MESSAGE_REACTION_ADD / REMOVE`, counts, and draws the result in a `dynamic` channel it made.
 
 ### 18.12 A plugin in one file
 

@@ -599,7 +599,6 @@ function react(id, me, emojiRaw, on) {
   }
   const list = reactionsFor([r.id]).get(r.id) || [];
   gateway.emit(c.id, { type: 'chat_reactions', server: c.sid, channel: ch.cid, id: String(r.id), reactions: list, emoji, username: me.username, user_id: me.principal, add: !!on });
-  if (emoji === '\u2b50') require('./starboard').onStar({ ch, c, snap }, r.id, list.find(x => x.emoji === '\u2b50')?.count || 0);
 }
 
 // ---------- which client a message was sent from (everyone who can see the message) ----------
@@ -677,7 +676,7 @@ function searchServer(sid, me, raw, { offset, tz, extra = [], cid = null } = {})
   const has = take(/(?:^|\s)has:(image|video|file|link|embed|sound|audio)/gi);
   const f = searchFilters(q, tz);
   q = f.q.trim();
-  let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles', 'starboard'].includes(c.type) && !(c.type === 'dynamic' && C.cfgOf(c).mode !== 'chat') && readsHistory(snap, c, me.id));
+  let list = snap.visible(me.id).filter(c => !['voice', 'link', 'roles'].includes(c.type) && !(c.type === 'dynamic' && C.cfgOf(c).mode !== 'chat') && readsHistory(snap, c, me.id));
   if (inCh.length) list = list.filter(c => inCh.includes(c.name.toLowerCase()));
   list = list.flatMap(c => (c.type === 'forum' ? db.all('SELECT id, cid, name FROM channels WHERE parent_id = ? ORDER BY last_message_id DESC LIMIT 5000', c.id) : [c])); // (a forum: what's in its posts)
   if (cid) list = list.filter(c => c.cid === cid);

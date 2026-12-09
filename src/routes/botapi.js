@@ -144,9 +144,9 @@ function register(app) {
   get('/channels/:cid/messages', (req, bot) => {
     const ctx = channel(bot, req.params.cid);
     const h = M.history(ctx.ch.cid, bot, { before: req.query.before, after: req.query.after, limit: req.query.limit });
-    return h.messages.map(m => B.messageObj(m, ctx.c, ctx.snap)).reverse(); // newest first, like Discord
+    return h.messages.map(m => B.messageObj(m, ctx.c, ctx.snap, bot)).reverse(); // newest first, like Discord
   });
-  get('/channels/:cid/messages/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); if (!ctx.snap.chCan(ctx.ch, bot.id, require('../perms').P.READ_HISTORY)) throw err('missing_access', 403); return B.messageObj(full(ctx, inChannel(ctx, req.params.mid)), ctx.c, ctx.snap); });
+  get('/channels/:cid/messages/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); if (!ctx.snap.chCan(ctx.ch, bot.id, require('../perms').P.READ_HISTORY)) throw err('missing_access', 403); return B.messageObj(full(ctx, inChannel(ctx, req.params.mid)), ctx.c, ctx.snap, bot); });
   post('/channels/:cid/messages', async (req, bot) => {
     const ctx = channel(bot, req.params.cid);
     let body = req.body || {}, files = [];
@@ -184,6 +184,7 @@ function register(app) {
     return { users: CAPTCHA.solvers(inChannel(ctx, req.params.mid), bot).users.map(u => ({ ...B.userObj({ ...u, id: B.uidOf(u.id) }), solved_at: new Date(u.solved_at).toISOString() })) };
   });
   require('./botcommands').register({ get, post, patch, put, del, guild, channel, app });
+  require('./botchannels').register({ get, post, put, del, guild, channel }); // making channels, channels a bot draws, reactors (PROTOCOL §18.13)
   put('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, true); });
   del('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, false); });
 }

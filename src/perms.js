@@ -115,16 +115,16 @@ function gameView(channel, base) {
 }
 
 // which channel types have no chat at all / only managers (or webhooks) post / take messages only when `allow_chat` is on
-const NO_CHAT = new Set(['voice', 'roles', 'link', 'starboard', 'forum']);
+const NO_CHAT = new Set(['voice', 'roles', 'link', 'forum']);
 const cfgOf = ch => { const c = ch.config; if (c && typeof c === 'object') return c; try { return JSON.parse(c || '{}') || {}; } catch { return {}; } };
-// no-chat types (voice, roles shop, link, starboard, forum) never take messages; welcome (unless allow_chat) and locked channels
+// no-chat types (voice, roles shop, link, forum) never take messages; locked channels
 // need MANAGE_MESSAGES; otherwise SEND in the channel
-function canPost(channel, base, chPerms, isMember = true) {
+function canPost(channel, base, chPerms, isMember = true, owner = false) { // owner: the bot that draws this dynamic channel (it may post in its own read-only chat)
   if (!isMember) return false;
   const type = channel.type || 'text';
   if (NO_CHAT.has(type)) return false;
-  if (type === 'dynamic') { const cfg = cfgOf(channel); if (!cfg.plugin || cfg.mode !== 'chat' || cfg.readonly) return false; } // only while its plugin shows a chat
-  if ((type === 'welcome' && !cfgOf(channel).allow_chat) || channel.locked) return (base & P.MANAGE_MESSAGES) !== 0;
+  if (type === 'dynamic') { const cfg = cfgOf(channel); if (!cfg.plugin || cfg.mode !== 'chat' || (cfg.readonly && !owner)) return false; } // only while its plugin shows a chat
+  if (channel.locked) return (base & P.MANAGE_MESSAGES) !== 0;
   return canView(base, chPerms, isMember) && (chPerms & P.SEND) !== 0;
 }
 

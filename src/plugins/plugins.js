@@ -22,6 +22,7 @@ const M = () => require('../messages');
 const GW = () => require('./gateway');
 const LEGACY = () => require('./legacy');
 const SETUP = () => require('./setup');
+const BOTCH = () => require('./botchan');
 const gateway = () => require('../gateway');
 
 const MAX_LINKS = 25;           // plugins per community
@@ -173,7 +174,10 @@ function toSegments(msg, snap) {
 const cfgOf = ch => { const c = ch?.config; if (c && typeof c === 'object') return c; try { return JSON.parse(c || '{}') || {}; } catch { return {}; } };
 const blank = cfg => ({ plugin: null, app: cfg?.app || null, access: 'managers', mode: 'ui', state: cfg?.state || {} });
 const pluggedIn = (cfg, inst) => ({ plugin: inst.iid, app: appOf(inst), access: 'managers', mode: 'ui', state: cfg?.app?.id === appOf(inst).id ? cfg.state || {} : {} }); // (the same kind of plugin finds its settings again)
+// a bot can draw channels of its own (botchan.js, PROTOCOL §18.13): its "plugin id" is its principal (b:3), config.bot is its user id
+const isBotIid = iid => /^b:\d+$/.test(String(iid));
 function channelsOf(iid) {
+  if (isBotIid(iid)) return db.all("SELECT * FROM channels WHERE type = 'dynamic' AND config LIKE ?", `%"plugin":"${iid}"%`).filter(ch => cfgOf(ch).plugin === iid);
   const link = linkOfIid(iid);
   return link ? db.all("SELECT * FROM channels WHERE community_id = ? AND type = 'dynamic' ORDER BY position, id", link.community_id).filter(ch => cfgOf(ch).plugin === iid) : [];
 }
@@ -187,6 +191,8 @@ const channelInfo = ch => { const cfg = cfgOf(ch); return { cid: ch.cid, name: c
 // communities.cleanConfig delegates here. current = the channel row being edited (or null). Only `plugin` can be set
 function cleanChannelConfig(raw, snap, me, current = null) {
   const cur = current && current.type === 'dynamic' ? cfgOf(current) : blank(null);
+  if (cur.bot) return cur; // a bot's own channel stays its bot's
+  if (!current && me?.kind === 'bot' && raw?.bot === true) return BOTCH().config(me); // (only botchan.js passes this: a bot made it)
   if (!raw || typeof raw !== 'object' || raw.plugin === undefined || (raw.plugin || null) === (cur.plugin || null)) return cur;
   if (!snap.can(me.id, P.MANAGE_SERVER)) throw err('not_allowed', 403);
   if (!raw.plugin) return blank(cur);
@@ -196,8 +202,8 @@ function cleanChannelConfig(raw, snap, me, current = null) {
 }
 // the config every member sees (communities.publicConfig)
 function publicChannelConfig(ch) {
-  const cfg = cfgOf(ch), inst = cfg.plugin ? instanceRow(cfg.plugin) : null;
-  return { plugin: cfg.plugin || null, plugin_name: inst ? nameOf(inst) : null, plugin_icon: inst?.icon_url || null, app: cfg.app || null, mode: cfg.mode === 'chat' ? 'chat' : 'ui', access: cfg.access === 'everyone' ? 'everyone' : 'managers', readonly: !!cfg.readonly };
+  const cfg = cfgOf(ch), inst = cfg.plugin && !cfg.bot ? instanceRow(cfg.plugin) : null, bot = cfg.bot ? auth.userById(cfg.bot) : null;
+  return { plugin: cfg.plugin || null, ...(cfg.bot ? { bot: bot?.principal || null } : {}), plugin_name: inst ? nameOf(inst) : bot ? (bot.display_name || bot.username) : null, plugin_icon: inst?.icon_url || bot?.pfp || null, app: cfg.app || null, mode: cfg.mode === 'chat' ? 'chat' : 'ui', access: cfg.access === 'everyone' ? 'everyone' : 'managers', readonly: !!cfg.readonly };
 }
 const saveCfg = (ch, cfg) => { ch.config = JSON.stringify(cfg); db.run('UPDATE channels SET config = ? WHERE id = ?', ch.config, ch.id); };
 
@@ -274,6 +280,7 @@ function setState(iid, cid, state) {
 const note = (tone, title, text) => ({ mode: 'ui', access: 'managers', body: [{ type: 'notice', tone, title, text }] });
 // what someone sees in the channel right now
 function openChannel(ch, snap, user) {
+  if (cfgOf(ch).bot) return BOTCH().open(ch, snap, user);
   const cfg = cfgOf(ch), manager = isManager(snap, user.id), inst = cfg.plugin ? instanceRow(cfg.plugin) : null;
   if (!inst) return { view: manager ? SETUP().view(ch, snap, user) : note('neutral', 'Nothing here yet', 'Someone who can manage the server still has to pick a plugin for this channel.'), rev: 0, personal: null, plugin: null, online: true, last_seen: null, logs: {} };
   const live = GW().liveOf(inst.iid), v = viewRow(ch), mine = personalOf(ch, user.id);
@@ -329,11 +336,11 @@ const shown = v => (v == null ? '' : Array.isArray(v) ? v.join(', ') : typeof v 
 const managersOnly = (view, id) => !!U.find(U.rootOf(view), id) && !U.find(U.rootOf(U.viewFor(view, false)), id);
 async function send(iid, snap, ch, user, d, auditAs) {
   const aid = auditAs ? audit(snap.c.id, iid, user.id, 'action', auditAs, 'sent', null) : null;
-  const r = await GW().action(iid, { channel: ch.cid, ...d, user: userView(snap, user) });
+  const r = await (isBotIid(iid) ? BOTCH().action(snap, ch, user, d) : GW().action(iid, { channel: ch.cid, ...d, user: userView(snap, user) }));
   if (aid) { try { auditUpdate(aid, r.ok ? 'ok' : r.error === 'timeout' ? 'timeout' : 'error', r.toast?.text || r.error || null); } catch { /* closed */ } }
   if (r.error === 'offline') throw err('plugin_offline', 409);
   if (r.error === 'timeout') throw err('plugin_timeout', 504);
-  if (r.view !== undefined) { try { setPersonal(iid, ch.cid, user, r.view); } catch (e) { GW().problem(iid, 'action.result', e); } }
+  if (r.view !== undefined) { try { setPersonal(iid, ch.cid, user, r.view); } catch (e) { if (isBotIid(iid)) console.error('[botchan] personal view', e.message); else GW().problem(iid, 'action.result', e); } }
   return { ok: r.ok, toast: r.toast, errors: r.errors, reset: r.reset };
 }
 async function act(ch, snap, user, body) {
@@ -525,7 +532,7 @@ function purge() {
 
 module.exports = {
   ensure, identityOf, normTag, instanceRow, linkOfIid, linksOf, plainText, cleanSegments, segmentsPlain, motdOf, nameOf, appOf, toSegments, quiet, HEX,
-  cfgOf, channelsOf, channelInfo, cleanChannelConfig, publicChannelConfig, channelsChanged, setView, setPersonal, setState, openChannel, closePersonal, broadcastStatus,
+  isBotIid, saveCfg, viewRow, personalOf, note, isManager, cfgOf, channelsOf, channelInfo, cleanChannelConfig, publicChannelConfig, channelsChanged, setView, setPersonal, setState, openChannel, closePersonal, broadcastStatus,
   broadcastLog, olderLines, act, actMessage, sendMessage, editMessage, deleteMessage, authorColor, onPost, onEdit, onDelete,
   instanceView, communityInstances, link, attach, unlink, audit, auditUpdate, auditList, saveIcon, purge, MAX_LINKS, STATE_MAX,
 };

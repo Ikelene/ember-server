@@ -1,9 +1,8 @@
 'use strict';
-// Community features beyond core chat: roles shop, starboard, webhook management, soundboard, link previews, bot management,
+// Community features beyond core chat: roles shop, webhook management, soundboard, link previews, bot management,
 // emoji info, YouTube player. Same paths and shapes as Nookara's routes/chat.js under /api/v1 (PROTOCOL §6).
 const C = require('../communities');
 const uploads = require('../uploads');
-const starboard = require('../starboard');
 const webhooks = require('../webhooks');
 const soundboard = require('../soundboard');
 const unfurl = require('../unfurl');
@@ -31,9 +30,6 @@ function register(app) {
   app.get('/api/v2/servers/:sid/payout', req => shop.payout(req.params.sid, req.user));
   app.get('/api/v2/servers/:sid/payout-attestation', req => shop.payoutAttestation(req.params.sid, req.user));
   app.delete(v1('/channels/:cid/shop/:rid'), req => { C.shopRole(req.params.cid, req.user, req.params.rid, false); return shop.shopView(req.params.cid, req.user); });
-
-  // ---- starboard ----
-  app.get(v1('/channels/:cid/starboard'), req => starboard.view(req.params.cid, req.user, { before: req.query.before }));
 
   // ---- webhooks (posting is /api/v1/webhooks/:wid/:token, routes/hooks.js) ----
   app.get(v1('/channels/:cid/webhooks'), req => ({ webhooks: webhooks.list(req.params.cid, req.user) }));

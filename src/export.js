@@ -220,7 +220,7 @@ function importCommunity(me, buffer, parsed, opts = {}) {
     if (!cats.length) cats.push('Text channels');
     C.setCategories(c, cats);
     let i = 0;
-    const pending = []; // [row, type, exported config]: link / welcome / starboard / shop settings, once every id is mapped
+    const pending = []; // [row, type, exported config]: link / welcome / shop settings, once every id is mapped
     for (const x0 of cj.channels.filter(x => x && !x.parent).slice(0, C.LIMITS.channels)) {
       const x = C.modernType(x0);
       if (typeof x.cid !== 'string') continue;
@@ -239,13 +239,14 @@ function importCommunity(me, buffer, parsed, opts = {}) {
       let conf = {};
       if (type === 'text') { // a CloudLink bridge keeps its server / room / username (re-validated; at most 3 per community)
         conf = cfg.mode === 'cloudlink' && cloudlinks < 3 ? require('./bridge/cloudlink').importConfig(cfg) : {};
-        if (conf.mode) cloudlinks++; else continue;
+        if (conf.mode) cloudlinks++;
+        const w = cfg.welcome && typeof cfg.welcome === 'object' ? C.cleanWelcome(cfg.welcome, C.welcomeOf({})) : null; // (join / leave notices)
+        if (w?.enabled || w?.join_message || w?.leave_message) conf = { ...conf, welcome: w };
+        else if (!conf.mode) continue;
       }
       if (type === 'forum') conf = { tags: require('./forums').cleanTags(cfg.tags) };
       if (type === 'dynamic') conf = require('./plugins/convert').importConfig(oldType === 'game' ? require('./plugins/convert').fromGame(cfg) : cfg); // what its plugin kept: the link itself stays on the old homeserver
       if (type === 'link' && /^https?:\/\/\S+$/i.test(String(cfg.url || ''))) conf = { url: String(cfg.url).slice(0, 500) };
-      else if (type === 'welcome') conf = { allow_chat: !!cfg.allow_chat, join: C.cleanTemplates(cfg.join), leave: C.cleanTemplates(cfg.leave) };
-      else if (type === 'starboard') conf = { watch: (Array.isArray(cfg.watch) ? cfg.watch : []).map(cid => chMap.get(String(cid))?.cid).filter(Boolean), min: Math.min(Math.max(Math.trunc(Number(cfg.min) || 3), 1), 100) };
       else if (type === 'roles') conf = { items: (Array.isArray(cfg.items) ? cfg.items : []).filter(it => roleMap.get(it?.rid)).slice(0, 25).map(it => ({ rid: roleMap.get(it.rid).rid, price: Math.min(Math.max(Math.trunc(Number(it.price) || 0), 0), 1000000), desc: clean(it.desc, 200) })) };
       db.run('UPDATE channels SET config = ? WHERE id = ?', JSON.stringify(conf), row.id);
     }
