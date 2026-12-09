@@ -8,6 +8,7 @@ const db = require('../db');
 const { err } = require('../util');
 const X = require('./index');
 const T = require('./map');
+const looks = require('./looks');
 
 const C = () => require('../communities');
 const M = () => require('../messages');
@@ -33,8 +34,8 @@ const DO = {
   emoji_list: (x, p, s) => ({ emojis: s.emojiList() }),
   sticker_list: (x, p, s) => ({ stickers: s.stickerList() }),
   access_mode_get: (x, p, s) => accessOf(s.c),
-  users_list: (x, p, s) => ({ users: x.members().map(u => s.user(u, statusFor(x))) }),
-  users_online: (x, p, s) => ({ users: x.members().filter(u => X.statusOf(u, x.me).status !== 'offline').map(u => s.user(u, statusFor(x))) }),
+  users_list: async (x, p, s) => { const all = x.members(); await looks.warmUsers(all); return { users: all.map(u => s.user(u, statusFor(x))) }; },
+  users_online: async (x, p, s) => { const on = x.members().filter(u => X.statusOf(u, x.me).status !== 'offline'); await looks.warmUsers(on); return { users: on.map(u => s.user(u, statusFor(x))) }; },
   user_roles_get: (x, p, s) => { const u = x.member(p.user, s), v = s.user(u, statusFor(x)); return { user: v.username, roles: v.roles, color: v.color }; },
   status_get: (x, p, s) => { const u = p.user || p.username ? x.member(p.user || p.username, s) : x.me; return { username: T.nameOf(u), status: X.statusOf(u, x.me) }; },
   status_set: (x, p) => {

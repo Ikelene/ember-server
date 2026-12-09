@@ -149,6 +149,11 @@ function handleHttp(a, req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'method_not_allowed' });
   const info = () => ({ name: c.name, icon: M.http(c.icon_url), banner: M.http(c.banner_url), url: place.address, owner: ownerOf(c), description: c.description || '' });
   if (place.path === '/') return go(`https://originchats.com/app/${encodeURIComponent(place.address)}`);
+  if (place.path === '/unreads') { // (what a server their app lets sleep missed: catchup.js)
+    const K = require('./catchup');
+    K.send(req, res, K.poll(c, place, req, () => spaceOf(c.id)), o => M.filesOut(JSON.stringify(o), place));
+    return true;
+  }
   if (place.path === '/info') return send(200, { server: info(), stats: { total_users: C().memberCount(c.id), online_users: onlineIn(c) } });
   let m = /^\/invite\/([A-Za-z0-9_-]{1,40})(\/check)?$/.exec(place.path);
   if (m) {

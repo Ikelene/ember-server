@@ -203,6 +203,97 @@ test('reading: history both ways from a message, one message, search, pings, unr
   await gone(mist);
 });
 
+test('a server their app lets sleep: GET /unreads with the session token says what was missed, mentions included', async () => {
+  const jake = await join(JAKE), token = jake.ready.session_token, at = `/oc/${cove.slug}/unreads`;
+  const poll = (t = token, headers = {}) => api(base).raw('GET', at, undefined, { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...headers });
+  const latest = (await owner.get(`/api/v1/channels/${general.cid}/messages?limit=1`)).body.messages[0].id;
+  await jake.ask({ cmd: 'unreads_ack', channel: general.name, message_id: latest });
+  await gone(jake); // (asleep: no socket, only the token)
+  const quiet = await poll();
+  assert.equal(quiet.status, 200, JSON.stringify(quiet.body));
+  assert.equal(quiet.body.unreads[general.name].unread_count, 0);
+  assert.equal(quiet.headers.get('cache-control'), 'private, no-cache');
+  const plain = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'while you were away' })).body.message;
+  const ping = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: `wake up <@${JAKE}@rotur.dev>` })).body.message;
+  const r = await poll();
+  assert.equal(r.status, 200);
+  const u = r.body.unreads[general.name];
+  assert.equal(u.unread_count, 2); assert.equal(u.ping_count, 1); assert.ok(u.total_messages > quiet.body.unreads[general.name].total_messages);
+  const p = r.body.pings.find(m => m.id === ping.id);
+  assert.ok(p, JSON.stringify(r.body.pings.map(m => m.content)));
+  assert.equal(p.channel, general.name); assert.equal(p.user, `olive~${config.domain()}`); assert.equal(p.pings.you, true);
+  assert.ok(Math.abs(p.timestamp - Date.now() / 1000) < 60); // (seconds, as their app compares them)
+  assert.ok(!r.body.pings.some(m => m.id === plain.id));
+  // nothing new: their app's If-None-Match gets an empty 304
+  const tag = r.headers.get('etag');
+  assert.match(tag, /^"[\w-]{27}"$/);
+  const same = await poll(token, { 'If-None-Match': tag });
+  assert.equal(same.status, 304); assert.equal(same.body.length, 0);
+  // their app asks from another origin with a token: the browser asks first
+  const pre = await fetch(base + at, { method: 'OPTIONS', headers: { Origin: 'https://originchats.com', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' } });
+  assert.equal(pre.status, 204); assert.match(pre.headers.get('access-control-allow-headers'), /Authorization/i);
+  assert.ok(['*', 'https://originchats.com'].includes(r.headers.get('access-control-allow-origin')));
+  // no token, a made-up one, or one that isn't from their app (an Ember sign-in): 401, and their app signs in again
+  const emberSession = require('../src/auth').createSession(require('../src/db').get("SELECT id FROM users WHERE username = 'olive'").id, ['chat', 'media']);
+  for (const t of [null, 'x'.repeat(43), emberSession]) assert.equal((await poll(t)).status, 401, String(t));
+  // the token is for this server only
+  const other = (await owner.post('/api/v1/servers', { name: 'Other Cove', join_policy: 'open' })).body.server;
+  assert.equal((await api(base).raw('GET', `/oc/${other.slug}/unreads`, undefined, { Authorization: `Bearer ${token}` })).status, 404);
+  // kicked while asleep: 404, which their app leaves alone; opening the server connects with the token and that says why
+  assert.equal((await owner.del(api1(`/members/${encodeURIComponent(`${JAKE}@rotur.dev`)}`))).status, 200);
+  assert.equal((await poll()).status, 404);
+  const back = await connect();
+  back.send({ cmd: 'auth', session: token });
+  assert.equal((await back.wait('auth_error')).reason, 'kicked');
+  await gone(back);
+  await join(JAKE).then(gone); // (open server: back in for the tests after this one)
+  require('../src/federation/limits').reset(); // (that was one more join from rotur.dev than the tests after this one count on)
+  // every 20 s is fine, a flood isn't
+  const K = require('../src/originchats/catchup');
+  const flood = (await join(JAKE)).ready.session_token;
+  let last = 0;
+  for (let i = 0; i < 31 && last !== 429; i++) last = (await poll(flood)).status;
+  assert.equal(last, 429);
+  K._test.polls.reset();
+});
+
+test('profile looks for Nookara accounts: the accent and the Pro video ride in `account`, the way their app reads a server account', async () => {
+  const looks = require('../src/originchats/looks'), db = require('../src/db');
+  const asked = [];
+  looks._test.reset();
+  looks._test.source(async ids => {
+    asked.push(ids);
+    return { 4242: { accent: '#AA33FF', video: 'https://cdn.nookara.cc/uploads/profile-video/4242.mp4' }, 4343: { accent: 'red; x', video: 'javascript:alert(1)' } };
+  });
+  const olive = db.get("SELECT * FROM users WHERE username = 'olive'");
+  db.run('UPDATE users SET nookara_id = ? WHERE id = ?', '4242', olive.id);
+  try {
+    const mist = await join(MIST);
+    const list = (await mist.ask({ cmd: 'users_list' })).users, me = list.find(v => v.username === `olive~${config.domain()}`);
+    assert.deepEqual(me.account, { profile_video: 'https://cdn.nookara.cc/uploads/profile-video/4242.mp4', theme: { accent: '#aa33ff' } });
+    assert.equal(me.cracked, true); // (their app reads `account` for server accounts only)
+    assert.ok(list.filter(v => v.username !== me.username).every(v => v.account === undefined));
+    assert.deepEqual(asked, [['4242']]); // (once: known for a while after)
+    await mist.ask({ cmd: 'users_list' });
+    assert.equal(asked.length, 1);
+    // nothing that isn't a colour or an https address gets through
+    assert.equal(looks.clean({ accent: 'red; x', video: 'javascript:alert(1)' }), null);
+    assert.deepEqual(looks.clean({ accent: '#000000', video: 'http://x.example/a.mp4' }), { theme: { accent: '#000000' } });
+    // Nookara not answering: no looks, and the list isn't held up for long
+    looks._test.reset();
+    looks._test.source(() => new Promise(() => {}));
+    const t = Date.now(), slow = (await mist.ask({ cmd: 'users_list' })).users.find(v => v.username === me.username);
+    assert.equal(slow.account, undefined); assert.ok(Date.now() - t < 3000);
+    looks._test.source(async () => { throw new Error('down'); });
+    looks._test.reset();
+    assert.equal((await mist.ask({ cmd: 'users_list' })).users.find(v => v.username === me.username).account, undefined);
+    await gone(mist);
+  } finally {
+    db.run('UPDATE users SET nookara_id = ? WHERE id = ?', olive.nookara_id ?? null, olive.id);
+    looks._test.reset();
+  }
+});
+
 test('channels nobody may see stay unseen, in lists, history, events and by id', async () => {
   const secret = (await owner.post(api1('/channels'), { name: 'staff-room' })).body.channel;
   const every = (await owner.get(api1(''))).body.roles.find(r => r.is_default);

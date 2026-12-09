@@ -11,6 +11,8 @@ const { err, limiter } = require('../util');
 const X = require('./index');
 const T = require('./map');
 const ON = require('./events');
+const K = require('./catchup');
+const looks = require('./looks');
 const { DO, CAPABILITIES, SCOPES, accessOf } = require('./commands');
 const { text: errorText, JOIN, REFUSED } = require('./errors');
 
@@ -132,18 +134,9 @@ class Conn {
     if (!ch || !T.Space.talks(ch) || !s.snap.canView(ch, this.me.id)) throw err('message_not_found', 404);
     return { id, ch };
   }
-  found(s, q, offset, key, opts = {}) {
-    const off = Math.max(0, Math.min(Math.trunc(Number(offset)) || 0, 500)), r = M().searchServer(this.sid, this.me, q, { offset: off, ...opts });
-    const shown = r.messages.map(m => { const ch = s.snap.channels.find(v => v.cid === m.channel); return ch && T.Space.talks(ch) ? { ...s.message(m, this.me, this.place), channel: s.channelNames.get(ch.id) } : null; }).filter(Boolean);
-    return { [key]: shown, total: r.total, offset: off, limit: r.messages.length, has_more: r.messages.length > 0 && off + r.messages.length < r.total && off < 500 };
-  }
-  unreads(s) {
-    const out = {}, chans = C().serverDetail(this.sid, this.me).channels.map(v => [v, s.snap.channels.find(ch => ch.cid === v.cid)]).filter(([, ch]) => ch && T.Space.talks(ch));
-    const ids = chans.map(([v]) => Number(v.last_read_id)).filter(Boolean), at = new Map(ids.length ? db.all(`SELECT id, created_at FROM messages WHERE id IN (${db.inList(ids)})`, ...ids).map(r => [Number(r.id), r.created_at]) : []);
-    // (total_messages only has to grow with every message: their app compares it after it slept)
-    for (const [v, ch] of chans) out[s.channelNames.get(ch.id)] = { unread_count: v.unread_count, ping_count: v.mentions, last_viewed: at.has(Number(v.last_read_id)) ? sec(at.get(Number(v.last_read_id))) : null, total_messages: Number(ch.last_message_id) || 0 };
-    return out;
-  }
+  // what they missed: catchup.js
+  found(s, q, offset, key, opts = {}) { return K.found(this.sid, this.me, s, this.place, q, offset, key, opts); }
+  unreads(s) { return K.unreads(this.sid, this.me, s); }
 
   // ---------- signing in ----------
   refuse(reason, val) { const c = this.c; this.write({ cmd: 'auth_error', val, ...(reason ? { reason } : {}), ...(c ? { mode: accessOf(c).mode } : {}) }); }
@@ -197,6 +190,7 @@ class Conn {
     this.token = token || auth.createSession(user.id, SCOPES);
     this.uploadToken = crypto.randomBytes(24).toString('base64url');
     X.join(this);
+    looks.warmUsers(this.members()); // (their app asks for the members next: the looks are known by then, mostly)
     this.welcome();
     this.listen(this.token, { mobile: p.device === 'mobile', hidden: X.statuses.get(Number(this.me.id))?.status === 'invisible' });
   }

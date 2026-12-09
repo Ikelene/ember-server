@@ -101,13 +101,14 @@ class Space {
   // for everybody else's profile. The address of ours (profile.js) is filled in on the way out, it differs by connection
   user(u, statusOf) {
     const name = nameOf(u), v = C().memberView(this.snap, u), shown = v.display_name || '';
-    const pfp = http(v.profile?.pfp) || http(u.pfp), home = homeOf(u.principal);
+    const pfp = http(v.profile?.pfp) || http(u.pfp), home = homeOf(u.principal), look = require('./looks').ofUser(u);
     // (their app shows the nickname: without one everybody from elsewhere would be "name~home" in its lists)
     const nick = home !== ROTUR ? shown || str(u.username).split('@')[0] : shown && shown !== name && shown.toLowerCase() !== str(u.username).toLowerCase() ? shown : null;
     return {
       id: idOf(u.principal), username: name, nickname: nick, roles: this.rolesOf(u.id), color: this.ordered.find(r => r.color && this.snap.roleIds(u.id).has(r.id))?.color || null,
       ...(pfp ? { pfp, pfp_url: pfp } : {}), home_server: `https://${home}`,
       cracked: home !== ROTUR, ...(home !== ROTUR ? { profile: `${PROFILE}${require('./profile').path(u)}` } : {}),
+      ...(look ? { account: look } : {}), // (a Nookara account's video and accent: their profile card reads a server account's `account`, looks.js)
       ...(u.kind === 'bot' ? { bot: true } : {}), clients: [], devices: [], status: statusOf(u),
     };
   }
