@@ -500,6 +500,14 @@ const MIGRATIONS = [
       created_at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id)
     );`);
   },
+  // v44: system bots (system-bots.js, PROTOCOL §14.4). A bots row with system_sid set is the one system bot of that community: it has no
+  // members row, and its permissions are exactly the server permission bits in system_perms
+  d => {
+    const has = (t, c) => d.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+    if (!has('bots', 'system_sid')) d.exec('ALTER TABLE bots ADD COLUMN system_sid INTEGER REFERENCES communities(id) ON DELETE CASCADE');
+    if (!has('bots', 'system_perms')) d.exec('ALTER TABLE bots ADD COLUMN system_perms INTEGER NOT NULL DEFAULT 0');
+    d.exec('CREATE UNIQUE INDEX IF NOT EXISTS bots_system ON bots(system_sid) WHERE system_sid IS NOT NULL');
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

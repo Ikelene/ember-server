@@ -59,14 +59,14 @@ const managesAll = me => auth.isAdmin(me) || (C.communityCount() === 1 && canMan
 function own(me, ref) {
   guard(me);
   const r = botRow(parseId(ref));
-  if (!r) throw err('bot_not_found', 404);
+  if (!r || r.system_sid != null) throw err('bot_not_found', 404); // (a system bot has its own page: system-bots.js)
   if (!managesAll(me) && Number(r.owner_id) !== Number(me.id)) throw err('not_allowed', 403);
   return r;
 }
 // the manage page lists only bots created on this server; gallery bots (gallery_id set) are managed from Nookara, never here
 const mine = (me, sid) => {
   guard(me, sid);
-  let rows = managesAll(me) ? db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL ORDER BY user_id') : db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL AND owner_id = ? ORDER BY user_id', me.id);
+  let rows = managesAll(me) ? db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL AND system_sid IS NULL ORDER BY user_id') : db.all('SELECT user_id, owner_id FROM bots WHERE gallery_id IS NULL AND system_sid IS NULL AND owner_id = ? ORDER BY user_id', me.id);
   // a server's Bots page (sid): the bots in that server, and my own bots that are in no server yet (to add them). Not every
   // bot of the homeserver: one homeserver holds many servers, and another server's bots don't belong on this page.
   const cid = sid ? limitCid(sid) : null;
@@ -140,7 +140,7 @@ function remove(me, ref) {
 function info(me, username) {
   const u = db.get("SELECT id FROM users WHERE kind = 'bot' AND LOWER(username) = ?", String(username || '').toLowerCase());
   const r = u && botRow(u.id);
-  if (!r) throw err('bot_not_found', 404);
+  if (!r || r.system_sid != null) throw err('bot_not_found', 404);
   // every server where you have Manage server and the bot is not in yet
   const usable = r.public || Number(r.owner_id) === me.id || auth.isAdmin(me);
   const addTo = usable ? managedBy(me).filter(c => !db.get('SELECT 1 FROM members WHERE community_id = ? AND user_id = ?', c.id, r.user_id)) : [];
@@ -149,7 +149,7 @@ function info(me, username) {
 function addToServer(me, username, sid) {
   const u = db.get("SELECT id FROM users WHERE kind = 'bot' AND LOWER(username) = ?", String(username || '').toLowerCase());
   const r = u && botRow(u.id);
-  if (!r) throw err('bot_not_found', 404);
+  if (!r || r.system_sid != null) throw err('bot_not_found', 404);
   const { c, snap } = C.memberCommunity(sid, me);
   if (!snap.can(me.id, P.MANAGE_SERVER)) throw err('not_allowed', 403);
   if (!r.public && Number(r.owner_id) !== me.id && !auth.isAdmin(me)) throw err('bot_is_private', 403);
@@ -177,7 +177,12 @@ const uidOf = (() => { return principal => db.get('SELECT id FROM users WHERE pr
 const botAlias = a => (a ? { name: a.name, avatar_url: a.avatar_url || null, unmarked: !!a.unmarked, ...(a.member_id && uidOf(a.member_id) ? { member_id: String(uidOf(a.member_id)) } : {}) } : null);
 // a message's captcha for the bot API (PROTOCOL §6.10): the person it is for as a numeric id
 const captchaObj = k => ({ user_id: k.user?.id && uidOf(k.user.id) ? String(uidOf(k.user.id)) : null, ends_at: k.ends_at ? new Date(k.ends_at).toISOString() : null, closed_at: k.closed_at ? new Date(k.closed_at).toISOString() : null, outcome: k.outcome || null, solved: k.solved || 0 });
-const userObj = u => ({ id: String(u.id), username: u.username, global_name: u.display_name || u.username, discriminator: '0', avatar: u.pfp ? BOT_API.avatar : null, avatar_url: u.pfp || null, bot: u.kind === 'bot', ...(db.get('SELECT 1 FROM bots WHERE user_id = ? AND gallery_verified = 1', Number(u.id)) ? { verified: true } : {}) });
+// (a system bot shows as its server: the server's name and icon, system: true - PROTOCOL §14.4)
+const userObj = u => {
+  const sys = u.kind === 'bot' ? db.get('SELECT c.name, c.icon_url FROM bots b JOIN communities c ON c.id = b.system_sid WHERE b.user_id = ?', Number(u.id)) : null;
+  const name = sys ? sys.name : u.username, pfp = sys ? sys.icon_url : u.pfp;
+  return { id: String(u.id), username: name, global_name: sys ? name : u.display_name || u.username, discriminator: '0', avatar: pfp ? BOT_API.avatar : null, avatar_url: pfp || null, bot: u.kind === 'bot', ...(sys ? { system: true } : {}), ...(db.get('SELECT 1 FROM bots WHERE user_id = ? AND gallery_verified = 1', Number(u.id)) ? { verified: true } : {}) };
+};
 // Ember permission bits -> Discord's. Channel permissions map to Discord's own (Video and Stream both to Discord's Stream);
 // a role or member that had the old always-on four (view, history, embeds, reactions) has them through @everyone now
 const DISCORD_BITS = [[P.SEND, 2048n], [P.MANAGE_CHANNELS, 16n], [P.MANAGE_SERVER, 32n], [P.MANAGE_ROLES, 1n << 28n], [P.KICK, 2n], [P.BAN, 4n],
@@ -206,7 +211,7 @@ const roleObj = (c, r) => ({ id: roleId(c, r), name: r.name, color: r.color ? pa
 const channelObj = (ch, c, snap = null) => ({ id: String(ch.id), type: ch.type === 'voice' ? 2 : ch.type === 'forum' ? 15 : ch.parent_id != null ? 11 : 0, guild_id: String(c.id), name: ch.name, topic: ch.topic || null, position: ch.position, parent_id: ch.parent_id != null ? String(ch.parent_id) : null, ...require('./forums').botFields(ch), nsfw: false, permission_overwrites: snap ? discordOverwrites(snap, c, ch) : [], [BOT_API.channelType]: ch.type || 'text', last_message_id: ch.last_message_id ? String(ch.last_message_id) : null });
 const guildObj = (c, snap, full, bot) => {
   const out = { id: String(c.id), name: c.name, icon: c.icon_url ? BOT_API.avatar : null, icon_url: c.icon_url || null, owner_id: String(c.owner_id), description: c.description || null, member_count: C.memberCount(c.id), roles: snap.roles.map(r => roleObj(c, r)) };
-  if (full) { out.channels = snap.channels.filter(ch => !bot || snap.canView(ch, bot.id)).map(ch => channelObj(ch, c, snap)); out.voice_states = botVoice.voiceStates(c, snap, uidOf, bot ? bot.id : null); }
+  if (full) { out.channels = snap.channels.filter(ch => !bot || snap.canView(ch, bot.id)).map(ch => channelObj(ch, c, snap)); out.voice_states = bot && snap.isSystemBot(bot.id) ? [] : botVoice.voiceStates(c, snap, uidOf, bot ? bot.id : null); }
   return out;
 };
 const mimeOf = a => (a.type === 'gif' ? 'image/gif' : a.type === 'image' ? (/\.webp(\?|$)/i.test(a.url) ? 'image/webp' : /\.jpe?g(\?|$)/i.test(a.url) ? 'image/jpeg' : 'image/png') : a.type === 'video' ? 'video/mp4' : a.type === 'audio' ? 'audio/mpeg' : 'application/octet-stream');
@@ -229,7 +234,7 @@ function messageObj(m, c, snap) {
     // Ember's <@principal> -> the bot API's numeric <@id>
     .replace(/<@!?((?:[vlb]:)?\d{1,20}(?:@[a-z0-9.-]{1,253})?|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}@[a-z0-9.-]{1,253})>/g, (all, p) => {
       const u = db.get('SELECT id, username, kind FROM users WHERE principal = ?', p);
-      if (!u) return all;
+      if (!u || (u.kind === 'bot' && auth.systemOf(p))) return all;
       addMention(u.id, u.username, u.kind);
       return `<@${u.id}>`;
     })
@@ -301,8 +306,9 @@ function memberRemoved(botId, communityId, reason) {
   for (const g of gateways) if (g.botId === Number(botId)) gwSend(g, 'GUILD_DELETE', { id: String(communityId), unavailable: false });
   if (!db.get('SELECT 1 FROM members WHERE user_id = ?', Number(botId))) closeGateways(botId, 4003, 'community membership removed: ' + reason);
 }
+// the servers a bot is in: its members rows, or (a system bot) the one server it belongs to
 function guildsOf(userId) {
-  return db.all("SELECT c.* FROM communities c JOIN members m ON m.community_id = c.id WHERE c.kind = 'server' AND m.user_id = ? ORDER BY c.id", userId);
+  return db.all("SELECT c.* FROM communities c JOIN members m ON m.community_id = c.id WHERE c.kind = 'server' AND m.user_id = ? UNION SELECT c.* FROM communities c JOIN bots b ON b.system_sid = c.id WHERE c.kind = 'server' AND b.user_id = ? ORDER BY 1", userId, userId);
 }
 // a bot's live connections (clients.js: the Clients row of its profile, for Manage users holders)
 const gatewaysOf = botId => [...gateways].filter(g => g.botId === Number(botId) && g.ws.readyState === 1);
@@ -325,7 +331,7 @@ function onConnection(ws, req) {
     if (ev.op === 1) { g.last = Date.now(); ws.send(JSON.stringify({ op: 11 })); return; }
     if (ev.op === 4 || ev.op === 40) {
       const me = g.botId && auth.userById(g.botId);
-      if (me) botVoice.handleOp(g, me, ev);
+      if (me && !auth.systemOf(me.principal)) botVoice.handleOp(g, me, ev); // (a system bot has no voice)
       return;
     }
     if (ev.op === 2 || ev.op === 6) {
@@ -355,7 +361,9 @@ function dispatch(communityId, obj) {
   const voiceDiff = obj?.type === 'chat_voice_state' ? botVoice.diff(obj) : null;
   if (!gateways.size || !obj) return;
   const here = [...gateways].filter(g => g.botId && db.get('SELECT 1 FROM members WHERE community_id = ? AND user_id = ?', communityId, g.botId));
-  if (!here.length && !(obj.type === 'chat_member_update' && String(obj.user_id).startsWith('b:'))) return;
+  // a system bot hears nothing but changes to the server's channels (no messages, reactions, members or voice)
+  const sys = obj.type === 'chat_channels_update' ? [...gateways].filter(g => g.botId && db.get('SELECT 1 FROM bots WHERE user_id = ? AND system_sid = ?', g.botId, communityId)) : [];
+  if (!here.length && !sys.length && !(obj.type === 'chat_member_update' && String(obj.user_id).startsWith('b:'))) return;
   const c = db.get('SELECT * FROM communities WHERE id = ?', communityId);
   if (!c) return;
   const snap = C.snapOf(c);
@@ -415,7 +423,7 @@ function dispatch(communityId, obj) {
     if (!ch) return;
     t = 'THREAD_DELETE'; d = { id: String(obj.row), guild_id: String(c.id), parent_id: String(ch.id), type: 11 };
   } else if (obj.type === 'chat_channels_update') {
-    here.forEach(g => gwSend(g, 'GUILD_UPDATE', guildObj(c, snap, true, auth.userById(g.botId))));
+    here.concat(sys).forEach(g => gwSend(g, 'GUILD_UPDATE', guildObj(c, snap, true, auth.userById(g.botId))));
     return;
   } else return;
   // a bot without Read message history there (PROTOCOL §6.5): a new message without the earlier one it replies to
@@ -428,5 +436,5 @@ function dispatch(communityId, obj) {
 module.exports = {
   canManage, mine, create, update, setAvatar, resetToken, remove, info, addToServer, fromHeader, parseId, viewOf: id => view(botRow(id)), closeGatewaysOf: closeGateways,
   userObj, guildObj, channelObj, roleObj, messageObj, textIn, handleUpgrade, shutdown, dispatch, uidOf, permsToDiscord, isOnline, sendToBot,
-  ROLE_BASE, MAX_BOTS, apiUrl, gatewayUrl, memberRemoved, gatewaysOf,
+  ROLE_BASE, MAX_BOTS, apiUrl, gatewayUrl, memberRemoved, gatewaysOf, guildsOf,
 };

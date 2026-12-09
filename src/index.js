@@ -51,6 +51,7 @@ async function startServer({ dataDir, port, host = env('HOST'), restart } = {}) 
   require('./routes/hooks').register(app);
   require('./routes/botapi').register(app);
   require('./routes/commands').register(app);
+  require('./system-bots').register(app); // a server's system bot: commands that post as the server (PROTOCOL §14.4)
   require('./bridge').register(app); // Discord / Fluxer / CloudLink bridges (PROTOCOL §16, §17)
   require('./plugins').register(app);   // plugins and the dynamic channels they draw (PROTOCOL §18)
   await require('./youtube').init(); // optional yt-dlp player: detects the binary

@@ -48,7 +48,7 @@ function resolver(c, snap, ch) {
   const resolved = { users: {}, members: {}, roles: {}, channels: {}, messages: {}, attachments: {} };
   const user = principal => {
     const u = auth.userByPrincipal(principal);
-    if (!u || !snap.isMember(u.id)) return null;
+    if (!u || !snap.isMember(u.id) || snap.isSystemBot(u.id)) return null;
     resolved.users[u.id] = B().userObj(u);
     resolved.members[u.id] = (({ user: _u, ...m }) => m)(memberObj(c, snap, u));
     return String(u.id);

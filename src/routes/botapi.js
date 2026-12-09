@@ -21,6 +21,7 @@ const ERR = {
   empty_message: [400, 50006, 'Cannot send an empty message'], rate_limited: [429, 0, 'You are being rate limited.'], cannot_dm_bot: [403, 50007, 'Cannot send messages to this user'],
   unknown_interaction: [404, 10062, 'Unknown interaction'], unknown_webhook: [404, 10015, 'Unknown Webhook'], unknown_command: [404, 10063, 'Unknown application command'],
   unknown_message: [404, 10008, 'Unknown Message'], already_acknowledged: [400, 40060, 'Interaction has already been acknowledged.'],
+  system_bot_guild_only: [403, 50001, 'system_bot_guild_only'], invalid_permissions: [400, 50035, 'Invalid permissions'],
   invalid_form_body: [400, 50035, 'Invalid Form Body'], max_commands: [400, 30032, 'Maximum number of application commands reached'], unknown_application: [404, 10002, 'Unknown Application'],
 };
 const hits = limiter(150, 10000); // per bot
@@ -76,9 +77,9 @@ function register(app) {
   get('/gateway/bot', () => ({ url: B.gatewayUrl(), shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } }));
   get('/users/@me', (req, bot) => B.userObj(bot));
   get('/oauth2/applications/@me', (req, bot) => ({ id: String(bot.id), name: bot.username, bot: B.userObj(bot), bot_public: true }));
-  get('/users/@me/guilds', (req, bot) => db.all('SELECT c.* FROM communities c JOIN members m ON m.community_id = c.id WHERE m.user_id = ? ORDER BY c.id', bot.id)
+  get('/users/@me/guilds', (req, bot) => B.guildsOf(bot.id)
     .map(c => ({ id: String(c.id), name: c.name, icon: c.icon_url ? BOT_API.avatar : null, icon_url: c.icon_url || null, owner: false })));
-  del('/users/@me/guilds/:gid', (req, bot) => { C.removeMember(guild(bot, req.params.gid).c, bot.id, 'left'); });
+  del('/users/@me/guilds/:gid', (req, bot) => { if (sys(bot)) throw err('not_allowed', 403); C.removeMember(guild(bot, req.params.gid).c, bot.id, 'left'); });
   // DMs aren't on Ember servers: they're Nookara's. A bot linked to a Nookara bot (gallery) opens them there with the same token:
   // POST https://nookara.cc/chat/api/v1/users/@me/channels and the gateway wss://nookara.cc/chat/gateway (MESSAGE_CREATE without guild_id)
   post('/users/@me/channels', (req, bot) => {
@@ -87,9 +88,9 @@ function register(app) {
       ? 'DMs live on Nookara, not on this server: open it with the same token at https://nookara.cc/chat/api/v1/users/@me/channels'
       : 'DMs live on Nookara. Only a bot that is also a Nookara bot (added from the bot gallery) can DM people.' });
   });
-  get('/users/:uid', req => {
+  get('/users/:uid', (req, bot) => {
     const u = /^\d{1,15}$/.test(req.params.uid) && auth().userById(Number(req.params.uid));
-    if (!u) throw err('user_not_found', 404);
+    if (!u || (u.id !== bot.id && sys(u))) throw err('user_not_found', 404); // (a system bot is not a user to anyone else)
     return B.userObj(u);
   });
 
@@ -99,7 +100,7 @@ function register(app) {
   get('/guilds/:gid/members/:uid', (req, bot) => {
     const { c, snap } = guild(bot, req.params.gid);
     const u = /^\d{1,15}$/.test(req.params.uid) && auth().userById(Number(req.params.uid));
-    if (!u || !snap.isMember(u.id)) throw err('user_not_found', 404);
+    if (!u || !snap.isMember(u.id) || snap.isSystemBot(u.id)) throw err('user_not_found', 404);
     return member(c, snap, u);
   });
   get('/guilds/:gid/members', (req, bot) => {
@@ -115,16 +116,17 @@ function register(app) {
     const r = /^\d+$/.test(req.params.rid) && snap.roles.find(x => !x.is_default && B.ROLE_BASE + x.id === Number(req.params.rid));
     if (!r) throw err('role_not_found', 404);
     const u = /^\d{1,15}$/.test(req.params.uid) && auth().userById(Number(req.params.uid));
-    if (!u || !snap.isMember(u.id)) throw err('user_not_found', 404);
+    if (!u || !snap.isMember(u.id) || snap.isSystemBot(u.id)) throw err('user_not_found', 404);
     C.setMemberRole(c.sid, bot, u.principal, r.rid, on);
   };
   // nickname: '@me' (Discord's PATCH /guilds/:gid/members/@me) or someone else (Manage users, above them). Same rules as communities.setNick
   const setNick = (req, bot) => {
     const { c, snap } = guild(bot, req.params.gid);
+    if (snap.isSystemBot(bot.id)) throw err('not_allowed', 403); // (it is not a member: no nickname)
     let p = '@me';
     if (req.params.uid && req.params.uid !== '@me') {
       const u = /^\d{1,15}$/.test(req.params.uid) && auth().userById(Number(req.params.uid));
-      if (!u || !snap.isMember(u.id)) throw err('user_not_found', 404);
+      if (!u || !snap.isMember(u.id) || snap.isSystemBot(u.id)) throw err('user_not_found', 404);
       p = u.principal;
     }
     if (req.body && 'nick' in req.body) C.setNick(c.sid, bot, p, req.body.nick);
@@ -137,6 +139,15 @@ function register(app) {
   del('/guilds/:gid/members/:uid/roles/:rid', setRole(false));
 
   get('/channels/:cid', (req, bot) => { const x = channel(bot, req.params.cid); return B.channelObj(x.ch, x.c, x.snap); });
+  // rename / change the topic (Manage channels in that channel; same rules and the same update as renaming it in a client)
+  patch('/channels/:cid', (req, bot) => {
+    const x = channel(bot, req.params.cid), body = req.body || {}, set = {};
+    if (body.name !== undefined) set.name = body.name;
+    if (body.topic !== undefined) set.topic = body.topic === null ? '' : body.topic;
+    C.updateChannel(x.ch.cid, bot, set);
+    const snap = C.snapOf(x.c);
+    return B.channelObj(snap.channel(x.ch.id), x.c, snap);
+  });
   post('/channels/:cid/typing', (req, bot) => {
     const { ch, c } = channel(bot, req.params.cid);
     require('../gateway').emit(c.id, { type: 'chat_typing', server: c.sid, channel: ch.cid, username: bot.username, user_id: bot.principal, typing: true });
@@ -183,9 +194,10 @@ function register(app) {
     const ctx = channel(bot, req.params.cid);
     return { users: CAPTCHA.solvers(inChannel(ctx, req.params.mid), bot).users.map(u => ({ ...B.userObj({ ...u, id: B.uidOf(u.id) }), solved_at: new Date(u.solved_at).toISOString() })) };
   });
-  require('./botcommands').register({ get, post, patch, put, del, guild, channel, app });
+  require('./botcommands').register({ get, post, patch, put, del, guild, channel, app, sys });
   put('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, true); });
   del('/channels/:cid/pins/:mid', (req, bot) => { const ctx = channel(bot, req.params.cid); M.pinMessage(inChannel(ctx, req.params.mid), bot, false); });
 }
 const auth = () => require('../auth');
+const sys = u => !!(u && u.kind === 'bot' && auth().systemOf(u.principal)); // (a server's system bot, PROTOCOL §14.4)
 module.exports = { register, _hits: hits };

@@ -136,6 +136,7 @@ function pingCommunity(id) {
   if (timers.has(id)) return;
   const t = setTimeout(() => {
     timers.delete(id);
+    if (!db.raw()) return; // (the server shut down meanwhile)
     const c = db.get('SELECT * FROM communities WHERE id = ?', id);
     if (c) require('./gateway').emit(id, { type: 'chat_commands_update', server: c.sid });
   }, 400);
@@ -230,7 +231,8 @@ function allowed(c, snap, uid, ch, r) {
   return ok;
 }
 function usable(c, snap, uid, ch = null) {
-  const rows = db.all('SELECT bc.* FROM bot_commands bc JOIN members m ON m.user_id = bc.bot_id AND m.community_id = ? WHERE bc.community_id IS NULL OR bc.community_id = ? ORDER BY bc.bot_id, bc.type, bc.name', c.id, c.id);
+  // (the bots in the server, and its system bot, which is in no members row)
+  const rows = db.all('SELECT bc.* FROM bot_commands bc WHERE (bc.community_id IS NULL OR bc.community_id = ?) AND (EXISTS (SELECT 1 FROM members m WHERE m.user_id = bc.bot_id AND m.community_id = ?) OR EXISTS (SELECT 1 FROM bots sb WHERE sb.user_id = bc.bot_id AND sb.system_sid = ?)) ORDER BY bc.bot_id, bc.type, bc.name', c.id, c.id, c.id);
   return rows.filter(r => allowed(c, snap, uid, ch, r));
 }
 function clientView(c, snap, me, ch = null) {

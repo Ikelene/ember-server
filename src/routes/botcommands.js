@@ -7,12 +7,13 @@ const { err } = require('../util');
 
 const created = body => ({ __status: 201, body });
 
-function register({ get, post, patch, put, del, guild }) {
+function register({ get, post, patch, put, del, guild, sys }) {
   const own = (req, bot) => {
     if (req.params.app !== '@me' && String(req.params.app) !== String(bot.id)) throw err('unknown_application', 404);
   };
   const scoped = (req, bot) => {
     own(req, bot);
+    if (!req.params.gid && sys(bot)) throw err('system_bot_guild_only', 403); // a system bot only has its own server's commands
     return req.params.gid ? guild(bot, req.params.gid).c.id : null;
   };
   // commands: /applications/:app/commands (global) and /applications/:app/guilds/:gid/commands (one community)

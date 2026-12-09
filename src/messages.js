@@ -47,7 +47,7 @@ function identityView(subjectId, subjectParts, subjectName, subjectPrincipal, fa
   if (subjectId != null && parts) return { body: parts.map(p => (p === null ? (subjectName ? '@' + subjectName : 'Deleted account') : p)).join(''), subject: { id: subjectPrincipal, username: subjectName || null }, body_parts: parts };
   return { body: fallback };
 }
-const person = (principal, kind, username, dn, pfp, vid) => ({ id: principal, kind, username, display_name: dn, pfp: pfp || null, ...nookaraIdFields(vid), ...(kind === 'remote' ? { remote: true, domain: String(principal).slice(String(principal).lastIndexOf('@') + 1), handle: username } : {}), ...(kind === 'bot' ? { bot: true, ...(require('./auth').botVerified(principal) ? { verified: true } : {}) } : {}) });
+const person = (principal, kind, username, dn, pfp, vid) => ({ id: principal, kind, username, display_name: dn, pfp: pfp || null, ...nookaraIdFields(vid), ...(kind === 'remote' ? { remote: true, domain: String(principal).slice(String(principal).lastIndexOf('@') + 1), handle: username } : {}), ...(kind === 'bot' ? { bot: true, ...require('./auth').botBits(principal) } : {}) });
 // the same person with their nickname on snap's server (display_name = the nick, global_display_name = their own name)
 const personView = (u, snap) => nicked(person(u.principal, u.kind, u.username, u.display_name, u.pfp, u.nookara_id), snap, u.id); // a users row
 const nicked = (p, snap, userId) => { const n = p && userId != null && snap?.nick ? snap.nick(userId) : null; return n ? { ...p, display_name: n, global_display_name: p.display_name, nick: n } : p; };

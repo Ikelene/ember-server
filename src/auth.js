@@ -13,8 +13,12 @@ const SKEW_S = 60;
 // bots (principal b:<n>) carry bot: true so clients show the BOT tag
 // gallery-approved bots (added from Nookara's bot gallery) also carry verified: true (checkmark on the BOT tag)
 const botVerified = principal => { try { return !!db.get('SELECT b.gallery_verified AS v FROM bots b JOIN users u ON u.id = b.user_id WHERE u.principal = ?', String(principal))?.v; } catch { return false; } };
+// a community's system bot (PROTOCOL §14.4) shows as the server itself: its name and icon, and system: true. -> { sid, name, pfp } | null
+const systemOf = principal => { try { const r = db.get('SELECT c.sid, c.name, c.icon_url FROM bots b JOIN users u ON u.id = b.user_id JOIN communities c ON c.id = b.system_sid WHERE u.principal = ?', String(principal)); return r ? { sid: r.sid, name: r.name, pfp: r.icon_url || null } : null; } catch { return null; } };
+// what a bot's author object carries beyond the plain user fields: the gallery check mark, or a system bot's server name + icon (spread last)
+const botBits = principal => { const s = systemOf(principal); return s ? { username: s.name, display_name: s.name, pfp: s.pfp, system: true } : botVerified(principal) ? { verified: true } : {}; };
 // accounts of another homeserver (kind 'remote', PROTOCOL §4b) carry remote: true and their homeserver's domain; their username is the whole handle (name@domain)
-const userView = u => (u ? { id: u.principal, kind: u.kind, username: u.username, display_name: u.display_name, pfp: u.pfp || null, ...nookaraIdFields(u.nookara_id), ...(u.kind === 'remote' ? { remote: true, domain: u.domain, handle: u.username } : {}), ...(u.kind === 'bot' ? { bot: true, ...(botVerified(u.principal) ? { verified: true } : {}) } : {}) } : null);
+const userView = u => (u ? { id: u.principal, kind: u.kind, username: u.username, display_name: u.display_name, pfp: u.pfp || null, ...nookaraIdFields(u.nookara_id), ...(u.kind === 'remote' ? { remote: true, domain: u.domain, handle: u.username } : {}), ...(u.kind === 'bot' ? { bot: true, ...botBits(u.principal) } : {}) } : null);
 const userById = id => db.get('SELECT * FROM users WHERE id = ?', id);
 const userByPrincipal = p => db.get('SELECT * FROM users WHERE principal = ?', String(p));
 
@@ -290,7 +294,7 @@ function setOwner(userId) {
 }
 
 module.exports = {
-  userView, botVerified, userById, userByPrincipal, upsertNookaraUser, refreshNookaraProfile, setRestricted, ensureNookaraPlaceholder,
+  userView, botVerified, botBits, systemOf, userById, userByPrincipal, upsertNookaraUser, refreshNookaraProfile, setRestricted, ensureNookaraPlaceholder,
   signsInHere, hostedHere, profileHere, createSession, resolveSession, revokeSession, revokeFamily, bearer, checkLocal, limits, passwordMethod, registrationOpen, LOCAL_SCOPES, USERNAME,
   verifyNookaraJwt, setJwksFetcher, keyFor, loginNookara, registerLocal, createLocalUser, localAdmins, loginLocal, hashPassword, checkPassword,
   claimed, ownerRow, ownerStranded, isOwner, isAdmin, setOwner, identityChanged, SESSION_TTL,

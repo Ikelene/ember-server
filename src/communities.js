@@ -54,7 +54,7 @@ class Snap {
     }
     // what applies to a channel: its own overwrites, or its category's while it follows them (perms_synced)
     this.ow = { get: id => { const ch = this.channel(id); return ch ? this.owFor(ch)?.roles : undefined; } }; // (role overwrites by channel id, as before)
-    this._mr = new Map(); this._mem = new Map(); this._nicks = null; this._profiles = null;
+    this._mr = new Map(); this._mem = new Map(); this._sys = undefined; this._nicks = null; this._profiles = null;
   }
   // a member's profile on this server (server-profile.js), null = they use their global one. Cached like nicknames
   profile(uid) {
@@ -66,8 +66,12 @@ class Snap {
     if (!this._nicks) this._nicks = new Map(db.all('SELECT user_id, nick FROM members WHERE community_id = ? AND nick IS NOT NULL', this.c.id).map(r => [Number(r.user_id), r.nick]));
     return this._nicks.get(Number(uid)) || null;
   }
+  // this community's system bot (PROTOCOL §14.4): not in members, but every check here treats it as one holding exactly its own permission bits
+  sysBot() { if (this._sys === undefined) this._sys = this.c.kind === 'server' ? db.get('SELECT user_id, system_perms FROM bots WHERE system_sid = ?', this.c.id) || null : null; return this._sys; }
+  isSystemBot(uid) { const s = this.sysBot(); return !!s && s.user_id === Number(uid); }
   isMember(uid) {
     uid = Number(uid);
+    if (this.isSystemBot(uid)) return true;
     if (!this._mem.has(uid)) {
       const r = db.get('SELECT u.kind, u.domain FROM members m JOIN users u ON u.id = m.user_id WHERE m.community_id = ? AND m.user_id = ?', this.c.id, uid);
       // an account of another homeserver counts as a member only while this server lets its homeserver in (PROTOCOL §4b):
@@ -84,7 +88,7 @@ class Snap {
   }
   // nobody owns a DM the way a server is owned: its members only have what its @everyone role gives (social/dms.js decides the rest)
   isOwner(uid) { return this.c.kind !== 'dm' && Number(this.c.owner_id) === Number(uid); }
-  perms(uid) { return perms.basePerms({ isMember: this.isMember(uid), isOwner: this.isOwner(uid), roles: this.roles, roleIds: this.roleIds(uid) }); }
+  perms(uid) { if (this.isSystemBot(uid)) return Number(this.sysBot().system_perms) & ~P.ADMIN; return perms.basePerms({ isMember: this.isMember(uid), isOwner: this.isOwner(uid), roles: this.roles, roleIds: this.roleIds(uid) }); }
   owFor(ch) {
     const up = this.forumOf(ch); // a forum post has no overwrites of its own: it goes by its forum's
     if (up) return this.owFor(up);
@@ -144,7 +148,8 @@ function findChannel(cid, me) {
   if (!snap.canView(ch, me.id)) throw err('channel_not_found', 404);
   return { ch, c, snap };
 }
-const userByPrincipalOrThrow = p => { const u = auth.userByPrincipal(decodeURIComponent(String(p || ''))); if (!u) throw err('user_not_found', 404); return u; };
+// (a server's system bot is not a person: nobody can look it up, ping it, kick it or give it roles - PROTOCOL §14.4)
+const userByPrincipalOrThrow = p => { const u = auth.userByPrincipal(decodeURIComponent(String(p || ''))); if (!u || (u.kind === 'bot' && auth.systemOf(u.principal))) throw err('user_not_found', 404); return u; };
 const memberCount = id => db.get('SELECT COUNT(*) AS n FROM members WHERE community_id = ?', id).n;
 // the plan's member cap (managed instances, PROTOCOL §19) counts people, not bots; the owner and instance admins can always join
 const humanCount = id => db.get("SELECT COUNT(*) AS n FROM members m JOIN users u ON u.id = m.user_id WHERE m.community_id = ? AND u.kind <> 'bot'", id).n;
@@ -463,6 +468,7 @@ function updateServer(sid, me, body) {
     Object.assign(c, set);
     gateway.emit(c.id, { type: 'chat_server_update', server: serverView(c, snap, null) });
     if (['name', 'description', 'icon_url', 'banner_url', 'listed', 'invite_code'].some(k => k in set)) directoryPoke();
+    if ('name' in set || 'icon_url' in set) require('./system-bots').identityChanged(c); // (its messages carry the server's name and icon)
     const changed = Object.keys(set).filter(k => k !== 'invite_code');
     if (changed.length) audit(c, me, 'server_update', { details: { changed } });
     if (set.invite_code) audit(c, me, 'invite_create', { details: { main_code: true } });
@@ -474,6 +480,7 @@ function deleteCommunity(sid, me, { afterCommit } = {}) {
   const snap = snapOf(c);
   if (!snap.isOwner(me.id) && !auth.isAdmin(me)) throw err(snap.isMember(me.id) ? 'owner_only' : 'not_a_member', 403);
   const files = [...db.all('SELECT file FROM emojis WHERE community_id = ?', c.id), ...db.all('SELECT file FROM stickers WHERE community_id = ?', c.id), ...db.all('SELECT file FROM sounds WHERE community_id = ?', c.id)];
+  require('./system-bots').purge(c);
   db.run('DELETE FROM communities WHERE id = ?', c.id);
   const finish = () => {
     gateway.emit(c.id, { type: 'chat_server_removed', server: c.sid, reason: 'deleted' });
@@ -1207,7 +1214,7 @@ function shopRole(cid, me, rid, on) {
 function identities(idsParam) {
   const ids = [...new Set(String(idsParam || '').split(',').map(s => s.trim()).filter(Boolean))];
   if (!ids.length || ids.length > 200 || ids.some(x => !/^[vlb]:[0-9]{1,20}$/.test(x) && !(x.length <= 320 && require('./federation/rules').parseSub(x)))) throw err('invalid_user_ids');
-  return { users: ids.map(id => userView(auth.userByPrincipal(id)) || { id, username: null }) };
+  return { users: ids.map(id => { const u = auth.userByPrincipal(id); return (u && !(u.kind === 'bot' && auth.systemOf(u.principal)) ? userView(u) : null) || { id, username: null }; }) };
 }
 const SETTING_DEFAULTS = {
   show_typing: true, share_typing: true, sounds: true, notify_sound: 'short', notifications: 'mentions', compact: false, animations: true,
