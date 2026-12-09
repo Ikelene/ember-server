@@ -1,7 +1,7 @@
 'use strict';
 // Nookara relays, instance side (PROTOCOL §12, "Instance behaviour"): started by index.js once the HTTP server listens.
 const client = require('./client');
-const parts = () => [require('./push'), require('./daily'), require('./shop'), require('./broker'), require('./directory'), require('./gallery'), require('./identity'), require('../tiers')];
+const parts = () => [require('./push'), require('./daily'), require('./shop'), require('./broker'), require('./directory'), require('./servertags'), require('./gallery'), require('./identity'), require('../tiers')];
 
 function start() {
   client.loadKey();
@@ -12,5 +12,5 @@ function stop() {
   for (const p of parts()) { try { p.stop(); } catch { /* best effort */ } }
   client.stop();
 }
-const status = () => ({ ...client.status(), voice_backend: require('../voice').backendName(), directory: require('./directory').status() });
+const status = () => ({ ...client.status(), voice_backend: require('../voice').backendName(), directory: require('./directory').status(), server_tags: require('./servertags').status() });
 module.exports = { start, stop, status, client };

@@ -508,6 +508,13 @@ const MIGRATIONS = [
     if (!has('bots', 'system_perms')) d.exec('ALTER TABLE bots ADD COLUMN system_perms INTEGER NOT NULL DEFAULT 0');
     d.exec('CREATE UNIQUE INDEX IF NOT EXISTS bots_system ON bots(system_sid) WHERE system_sid IS NOT NULL');
   },
+  // v45: server tags (server-tags.js, PROTOCOL §6.11): 1-6 letters a server shows on its members' Nookara profiles. tag_revoked =
+  // Nookara staff took the server's tags away (it learns that from Nookara's answer to its push, relay/servertags.js)
+  d => {
+    const has = (t, c) => d.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+    if (!has('communities', 'tag')) d.exec('ALTER TABLE communities ADD COLUMN tag TEXT');
+    if (!has('communities', 'tag_revoked')) d.exec('ALTER TABLE communities ADD COLUMN tag_revoked INTEGER NOT NULL DEFAULT 0');
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

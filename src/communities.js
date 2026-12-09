@@ -207,6 +207,7 @@ function serverView(c, snap, me) {
     invite: role ? c.invite_code : undefined, invite_url: role ? require('./invite-page').codeUrl(c.invite_code) : undefined, // every member can invite people
     join_policy: c.join_policy, captcha_join: !!S().get(c).join.captcha, allow_signing: (config.mode() === 'nookara' || config.nookaraIdentity()), // signing: always allowed in nookara mode, never required
     upload_ceiling_mb: uploadCeiling(c), ...(me ? { my_upload_max_mb: effectiveUploadMax(c, snap, me) } : {}),
+    ...require('./server-tags').viewOf(c), // tag, tag_active (+ tag_revoked / tag_inactive): server-tags.js
     ...(isMember ? require('./originchats').viewOf(c) : {}), // originchats: { address } while originChats' people may come in (§21)
     allow_uploads: !!c.allow_uploads, upload_max_mb: Math.min(validUploadMax(c.upload_max_mb) ?? uploadCeiling(c), uploadCeiling(c)), listed: !!c.listed, instance: instanceOrigin(),
   };
@@ -396,6 +397,7 @@ function discoveryCommunity() {
   return c ? discoveryView(c) : null;
 }
 const directoryPoke = () => { try { require('./relay/directory').poke(); } catch { /* relays off */ } };
+const tagsPoke = () => { try { require('./relay/servertags').poke(); } catch { /* relays off */ } }; // (server tags on Nookara)
 
 // opts.empty: caller builds channels/roles itself (import). opts.trusted: the caller already decided (restoring a backup).
 // The server belongs to whoever creates it.
@@ -466,12 +468,17 @@ function updateServer(sid, me, body) {
     set.join_policy = body.join_policy;
   }
   if (body.allow_uploads !== undefined) set.allow_uploads = body.allow_uploads ? 1 : 0;
+  if (body.tag !== undefined) { // the server tag (server-tags.js): needs an icon, not for a server Nookara took tags away from
+    const tag = require('./server-tags').checkSet(c, body.tag, { iconAfter: 'icon_url' in set ? set.icon_url : undefined });
+    if (tag !== (c.tag || null)) set.tag = tag;
+  }
   if (body.upload_max_mb !== undefined) { const n = Number(body.upload_max_mb); if (!Number.isInteger(n) || n < 1 || n > 500) throw err('invalid_upload_max_mb'); set.upload_max_mb = Math.min(n, L().limit('max_upload_mb', c.id) ?? n); }
   if (Object.keys(set).length) {
     db.run(`UPDATE communities SET ${Object.keys(set).map(k => k + ' = ?').join(', ')} WHERE id = ?`, ...Object.values(set), c.id);
     Object.assign(c, set);
     gateway.emit(c.id, { type: 'chat_server_update', server: serverView(c, snap, null) });
     if (['name', 'description', 'icon_url', 'banner_url', 'listed', 'invite_code'].some(k => k in set)) directoryPoke();
+    if (['tag', 'name', 'description', 'icon_url', 'banner_url', 'listed', 'invite_code', 'join_policy'].some(k => k in set)) tagsPoke();
     if ('name' in set || 'icon_url' in set) require('./system-bots').identityChanged(c); // (its messages carry the server's name and icon)
     const changed = Object.keys(set).filter(k => k !== 'invite_code');
     if (changed.length) audit(c, me, 'server_update', { details: { changed } });
@@ -490,6 +497,7 @@ function deleteCommunity(sid, me, { afterCommit } = {}) {
     gateway.emit(c.id, { type: 'chat_server_removed', server: c.sid, reason: 'deleted' });
     gateway.dropCommunity(c.id);
     require('./uploads').removeFiles(files.map(f => f.file));
+    if (c.tag) tagsPoke(); // (its tag goes from Nookara with the next push)
   };
   if (afterCommit) afterCommit.push(finish); else finish();
   return c;
@@ -558,6 +566,7 @@ function removeMember(c, userId, why) {
     require('./bots').memberRemoved(userId, c.id, why);
   }
   memberChanged(c, userId, why);
+  if (u?.nookara_id && c.tag) { try { require('./relay/servertags').left(c, u); } catch { /* relays off */ } } // (their server tag comes off: server-tags.js)
 }
 // Server nickname: shown on this server instead of the person's display name. Your own needs Change nickname (or Manage
 // nicknames); someone else's needs Manage nicknames and to sit above them (bots too). nick '' / null clears it.

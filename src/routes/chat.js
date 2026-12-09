@@ -38,6 +38,8 @@ function register(app) {
     channels: Array.isArray(req.body?.channels) ? req.body.channels.map(c => ({ cid: c?.cid, category: c?.category })) : undefined,
   }));
   app.delete(v1('/servers/:sid'), req => { C.deleteCommunity(req.params.sid, req.user); });
+  // show this server's tag on my Nookara profile (server-tags.js): the homeserver vouches that I'm a member, Nookara keeps it
+  app.post(v1('/servers/:sid/tag/wear'), async req => require('../relay/servertags').wear(C.memberCommunity(req.params.sid, req.user).c, req.user));
   app.post(v1('/servers/:sid/join'), req => C.joinServer(req.params.sid, req.user, null, req.body));
   app.post(v1('/join/:code'), req => C.joinServer(null, req.user, req.params.code, req.body));
   app.post(v1('/servers/:sid/leave'), req => { C.leaveServer(req.params.sid, req.user); });

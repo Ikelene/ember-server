@@ -1359,6 +1359,12 @@ Bot routes: `POST /channels/:id/captchas/:message/end`, `GET /channels/:id/captc
 
 **Joining.** Server setting `join.captcha` (default false, Server settings > Joining): people solve one before they join (or ask to join). `POST /servers/:sid/join` and `POST /join/:code` take `{ captcha_token }`; without one the answer is `403 captcha_required { captcha: { endpoint, assets } }`, so a client that has not seen the setting yet knows where to get one, then `400 captcha_failed`. The owner, instance admins and bots skip it. The server view has `captcha_join: true` while it is on.
 
+### 6.11 Server tags
+
+A server (`kind: 'server'`, never a DM; the homeserver as a whole has none) may have a **tag**: 1 to 6 letters or digits, stored and shown in capitals, with at least one letter (`^[A-Z0-9]{1,6}$`). It is free. Its members with a Nookara account can show it on their Nookara profile: the server's icon and the letters. Set with `PATCH /servers/:sid { tag }` (Manage server; `''` / `null` removes it). Errors: `invalid_tag`, `tag_needs_icon` (the server has no icon; an `icon_url` in the same PATCH counts), `tag_revoked` (403: Nookara's staff took this server's tags away), `tag_not_allowed`. The server view carries `tag` (what is set), `tag_active` (it shows: an icon, not revoked), and `tag_revoked: true` / `tag_inactive: "revoked" | "no_icon"` when it doesn't.
+
+`POST /servers/:sid/tag/wear` (a member): show this server's tag on my Nookara profile. The homeserver checks the membership and that the account is a Nookara one (`nookara_account_needed`), makes sure Nookara has the tag (§12.14), then asks Nookara to put it on; the answer is Nookara's `{ server_tag }`. `no_tag` (404) / `tag_revoked` (403) when there's nothing to wear. Taking it off is Nookara's: `DELETE NOOKARA/account/server-tag`. Leaving, a kick or a ban takes it off (§12.14).
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.
@@ -1737,6 +1743,14 @@ Nookara staff can ban an instance by key (`ik_…`) or by url host (`chat.exampl
 
 `{ user_id, kind: "profile_reset" | "account_request" | "server_request", community_name }`: something this instance did to a person that they should hear about (`account_request` / `server_request`: for an admin, someone asked for an account (`community_name` = its username) or a server (its name), §4a / §5a). Nookara writes the wording itself (an instance can't put its own text in someone's inbox) and adds it to their notification inbox, for people who have this instance in their list. Answers `{ ok, delivered }`.
 
+
+### 12.14 Server tags (§6.11)
+
+- `PUT /bonfire/relay/server-tags { servers: [{ sid, tag, name, description, icon_url, banner_url, member_count, listed, joins_open, invite_url, slug, address, tags }] }`: every server with a tag (up to 200). `tag: null` for one that lost it or is gone (each such server is sent once). `invite_url` only when anyone may join anyway (listed on Discover or open joining). Sent (debounced) whenever one of these changes and every 6 hours. A tag without a name or an https icon counts as none. Nookara answers `{ servers: [{ sid, revoked, wearers }] }`: `revoked` = staff took the server's tags away (the homeserver stores it and refuses a new tag); `wearers` = the Nookara ids that show it. The homeserver checks them and sends `left` for anyone who isn't a member any more.
+- `POST /bonfire/relay/server-tags/wear { sid, user_id }`: a member asked to show it (the homeserver vouches for the membership). `{ server_tag: { id, sid, home, home_url, tag, icon_url } }`; `no_tag` 404, `tag_revoked` 403, `user_banned` 403.
+- `POST /bonfire/relay/server-tags/left { sid, user_ids }` (up to 500): they left, were kicked or banned. `{ removed }`.
+
+Profiles everywhere (`/account/lookup`, `/chat/identities`, authors, `user_update`) carry `server_tag: { id, sid, home, home_url, tag, icon_url }` while it shows (null / left out otherwise). The card a click opens: `GET NOOKARA/ember/server-tags/:id` (public) -> `{ server: { ...server_tag, name, description, banner_url, member_count, categories, listed, joins_open, joinable, invite_url, address, slug } }`; `invite_url` only when `joinable`.
 ## 13. Webhooks
 
 Management (needs Manage channels; only `text` channels; for one that only webhooks and managers post in, lock it): `GET /channels/:cid/webhooks` → `{ webhooks: [ { wid, name, avatar, channel, url, created_by, created_at } ] }`; `POST /channels/:cid/webhooks { name }` (30 per community, `too_many_webhooks`); `PATCH /hooks/:wid { name?, avatar?, new_token?, channel? }`; `DELETE /hooks/:wid`; `POST /hooks/:wid/avatar` (multipart `file`). `url` is built from the instance's `public_url`:
