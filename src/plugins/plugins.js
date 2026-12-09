@@ -22,6 +22,7 @@ const M = () => require('../messages');
 const GW = () => require('./gateway');
 const LEGACY = () => require('./legacy');
 const SETUP = () => require('./setup');
+const SRC = () => require('./sources');
 const gateway = () => require('../gateway');
 
 const MAX_LINKS = 25;           // plugins per community
@@ -244,11 +245,11 @@ function setView(iid, cid, raw) {
     C().channelsChanged(c);
   }
   const rev = viewRow(ch).rev, ev = { type: 'dynamic_view', server: c.sid, channel: ch.cid, rev };
+  const snap = U.splits(view) || U.hasSources(U.rootOf(view)) ? C().snapOf(c) : null, fill = v => (snap ? U.fillView(v, SRC().provider(snap, null)) : v); // (pickers: what everyone may see; opening the channel lists it for the person)
   if (U.splits(view)) {
-    const snap = C().snapOf(c);
-    gateway().emit(c.id, { ...ev, view }, { filter: uid => isManager(snap, uid) });
-    gateway().emit(c.id, { ...ev, view: U.viewFor(view, false) }, { filter: uid => !isManager(snap, uid), quiet: true });
-  } else gateway().emit(c.id, { ...ev, view });
+    gateway().emit(c.id, { ...ev, view: fill(view) }, { filter: uid => isManager(snap, uid) });
+    gateway().emit(c.id, { ...ev, view: fill(U.viewFor(view, false)) }, { filter: uid => !isManager(snap, uid), quiet: true });
+  } else gateway().emit(c.id, { ...ev, view: fill(view) });
   return rev;
 }
 // a view for one person only (an answer to what they pressed, a settings page): it covers the channel until it is taken away (view null)
@@ -261,7 +262,7 @@ function setPersonal(iid, cid, user, raw) {
   personal.delete(k);
   if (view) personal.set(k, { view, rev, at: now() });
   if (personal.size > PERSONAL_MAX) personal.delete(personal.keys().next().value);
-  gateway().pushToUser(user.id, { type: 'dynamic_view', server: snap.c.sid, channel: ch.cid, rev, personal: true, view });
+  gateway().pushToUser(user.id, { type: 'dynamic_view', server: snap.c.sid, channel: ch.cid, rev, personal: true, view: U.fillView(view, SRC().provider(snap, user.id)) });
 }
 const closePersonal = (ch, user) => { personal.delete(`${ch.cid}:${user.id}`); };
 function setState(iid, cid, state) {
@@ -283,8 +284,10 @@ function openChannel(ch, snap, user) {
     view = GW().sessionOf(inst.iid)?.v === 1 ? note('warning', 'Update Ember Link', 'This Minecraft server runs an older Ember Link. Version 0.3 or newer draws this channel.')
       : note('neutral', `Waiting for ${nameOf(inst)}`, live.online ? 'The plugin is connected but has not drawn this channel yet.' : 'The plugin has to come online to draw this channel.');
   }
+  const pick = SRC().provider(snap, user.id);
+  view = U.fillView(view, pick);
   return {
-    view, rev: v?.rev || 0, personal: mine ? { view: mine.view, rev: mine.rev } : null, plugin: { iid: inst.iid, name: nameOf(inst), icon: inst.icon_url || null, app: appOf(inst) },
+    view, rev: v?.rev || 0, personal: mine ? { view: U.fillView(mine.view, pick), rev: mine.rev } : null, plugin: { iid: inst.iid, name: nameOf(inst), icon: inst.icon_url || null, app: appOf(inst) },
     online: !!live.online, last_seen: live.last_seen || inst.last_seen, logs: logsIn(inst.iid, mine?.view, view),
   };
 }
@@ -347,7 +350,7 @@ async function act(ch, snap, user, body) {
   }
   // what covers the channel for them comes first
   let hit, inMine = !!mine && !!U.find(U.rootOf(mine), String(b.id ?? ''));
-  hit = U.resolve(U.rootOf(inMine ? mine : U.viewFor(main, manager)), b.id, b.value, b.values);
+  hit = U.resolve(U.rootOf(inMine ? mine : U.viewFor(main, manager)), b.id, b.value, b.values, SRC().provider(snap, user.id, { all: true }));
   const said = [hit.node.label || U.plainOf(hit.node.items?.find(x => x.value === hit.value)?.title) || hit.id, ...Object.values(hit.values).map(shown).filter(Boolean)].join(': ');
   return send(cfg.plugin, snap, ch, user, { id: hit.id, value: hit.value, values: hit.values, personal: inMine || undefined }, cfg.access !== 'everyone' || managersOnly(main, hit.id) ? said : null);
 }
@@ -359,7 +362,7 @@ async function actMessage(id, user, body) {
   const r = /^\d{1,15}$/.test(String(id)) ? db.get('SELECT m.*, c.cid FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.app IS NOT NULL', Number(id)) : null;
   if (!r) throw err('message_not_found', 404);
   const { ch, snap } = C().findChannel(r.cid, user), app = JSON.parse(r.app), b = U.isObj(body) ? body : {};
-  const hit = U.resolve(app.ui || [], b.id, b.value, b.values);
+  const hit = U.resolve(app.ui || [], b.id, b.value, b.values, SRC().provider(snap, user.id, { all: true }));
   if (!app.plugin || cfgOf(ch).plugin !== app.plugin) throw err('plugin_offline', 409);
   return send(app.plugin, snap, ch, user, { id: hit.id, value: hit.value, values: hit.values, message: String(r.id) });
 }

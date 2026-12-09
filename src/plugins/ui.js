@@ -5,7 +5,10 @@
 const { err } = require('../util');
 
 const VERSION = 1;
-const MAX = { nodes: 300, depth: 8, bytes: 48 * 1024, text: 4000, options: 100, items: 200, messageNodes: 40 };
+const SOURCES = ['roles', 'channels', 'voice_channels', 'members']; // what a select / checkboxes can list by itself (the homeserver fills it)
+const UNITS = { minutes: 60, hours: 3600, days: 86400, weeks: 604800 };
+const CHART_KINDS = ['bar', 'line', 'area', 'pie'], CHART_FORMATS = ['number', 'percent', 'duration'];
+const MAX = { chartLabels: 200, chartSeries: 6, pieLabels: 12, spark: 200, nodes: 300, depth: 8, bytes: 48 * 1024, text: 4000, options: 100, items: 200, messageNodes: 40 };
 const TONES = ['neutral', 'accent', 'success', 'warning', 'danger'];
 const STYLES = ['primary', 'secondary', 'danger', 'link'];
 const GAPS = ['none', 'small', 'medium', 'large'];
@@ -81,6 +84,22 @@ class Cleaner {
     if (!Number.isFinite(v)) throw bad(`${path}.${k}`, 'must be a number');
     return Math.min(Math.max(v, lo), hi);
   }
+  source(n, p) {
+    if (n.source === undefined || n.source === null) return undefined;
+    if (!SOURCES.includes(n.source)) throw bad(`${p}.source`, `must be one of ${SOURCES.join(', ')}`);
+    return n.source;
+  }
+  // a list of finite numbers, one per slot (never NaN / Infinity / text)
+  numbers(v, path, max, min = 1, { positive = false } = {}) {
+    if (!Array.isArray(v)) throw bad(path, 'must be a list of numbers');
+    if (v.length > max || v.length < min) throw bad(path, `must have ${min} to ${max} numbers`);
+    return v.map((x, i) => {
+      if (typeof x !== 'number' || !Number.isFinite(x)) throw bad(`${path}[${i}]`, 'must be a finite number');
+      if (positive && x < 0) throw bad(`${path}[${i}]`, 'must not be negative');
+      return Math.min(Math.max(x, -1e15), 1e15);
+    });
+  }
+  tint(n, p) { return { tone: this.pick(n, 'tone', TONES, p), color: HEX.test(String(n.color || '')) ? String(n.color).toLowerCase() : undefined }; }
   // a picture: an address, or 'plugin:icon' for the plugin's own icon (nothing when it has none)
   img(v, path) { return v === 'plugin:icon' ? this.selfIcon || undefined : v ? url(v, path) : undefined; }
   icon(v) { return ICONS.has(v) ? v : undefined; }
@@ -113,7 +132,7 @@ class Cleaner {
       if (!value || !label) throw bad(p, 'needs a value and a label');
       if (seen.has(value)) throw bad(`${p}.value`, `"${value}" is used twice`);
       seen.add(value);
-      return { value, label, hint: this.plain(x, 'hint', 200), disabled: x.disabled === true || undefined };
+      return { value, label, hint: this.plain(x, 'hint', 200), color: HEX.test(String(x.color || '')) ? String(x.color).toLowerCase() : undefined, group: x.group == null ? undefined : str(x.group, 60).replace(/\n/g, ' ') || undefined, disabled: x.disabled === true || undefined };
     });
   }
   node(n, path, depth) {
@@ -165,16 +184,63 @@ const NODES = {
   time: (c, n, p) => { const at = c.num(n, 'at', p, 0, 8.64e15); if (at === undefined) throw bad(`${p}.at`, 'is required (milliseconds since 1970)'); return { at, style: c.pick(n, 'style', ['relative', 'duration', 'countdown', 'date', 'time'], p, 'relative'), label: c.plain(n, 'label', 100), icon: c.icon(n.icon) }; },
   // lines sent with log.append; the view only says where they go
   log: (c, n, p) => ({ id: c.id(n, p), empty: c.plain(n, 'empty', 200), tall: n.tall === true || undefined }),
+  chart: (c, n, p) => {
+    const kind = c.pick(n, 'kind', CHART_KINDS, p);
+    if (!kind) throw bad(`${p}.kind`, `is required: ${CHART_KINDS.join(', ')}`);
+    const pie = kind === 'pie', labelsRaw = c.list(n, 'labels', p, pie ? MAX.pieLabels : MAX.chartLabels, 1);
+    const labels = labelsRaw.map((l, i) => { if (typeof l !== 'string' && typeof l !== 'number') throw bad(`${p}.labels[${i}]`, 'must be a string'); return str(l, 40).replace(/\n/g, ' '); });
+    const series = c.list(n, 'series', p, pie ? 1 : MAX.chartSeries, 1).map((s, i) => {
+      const q = `${p}.series[${i}]`;
+      if (!isObj(s)) throw bad(q, 'must be a series: { name, values }');
+      const values = c.numbers(s.values, `${q}.values`, labels.length, labels.length, { positive: pie });
+      return { name: str(s.name ?? `Series ${i + 1}`, 40).replace(/\n/g, ' '), values, ...c.tint(s, q) };
+    });
+    return {
+      kind, title: c.plain(n, 'title', 100), labels, series,
+      stacked: (kind === 'bar' || kind === 'area') && n.stacked === true ? true : undefined, horizontal: kind === 'bar' && n.horizontal === true ? true : undefined,
+      height: c.pick(n, 'height', ['small', 'medium', 'large'], p), y_label: pie ? undefined : c.plain(n, 'y_label', 60), x_label: pie ? undefined : c.plain(n, 'x_label', 60), format: c.pick(n, 'format', CHART_FORMATS, p),
+    };
+  },
+  sparkline: (c, n, p) => ({ values: c.numbers(n.values, `${p}.values`, MAX.spark, 2), tone: c.pick(n, 'tone', TONES, p), label: c.plain(n, 'label', 60), value_text: c.plain(n, 'value_text', 40) }),
+  stat: (c, n, p) => {
+    const label = c.plain(n, 'label', 60)?.replace(/\n/g, ' '), value = c.plain(n, 'value', 40)?.replace(/\n/g, ' ');
+    if (!label?.trim()) throw bad(`${p}.label`, 'is required');
+    if (!value?.trim()) throw bad(`${p}.value`, 'is required');
+    return { label, value, delta: c.plain(n, 'delta', 20)?.replace(/\n/g, ' '), tone: c.pick(n, 'tone', TONES, p), icon: c.icon(n.icon), values: n.values === undefined || n.values === null ? undefined : c.numbers(n.values, `${p}.values`, MAX.spark, 2) };
+  },
   // inputs
   input: (c, n, p) => { const max = Math.trunc(c.num(n, 'max_length', p, 1, 4000, 500)); return { ...c.field(n, p), placeholder: c.plain(n, 'placeholder', 150), value: c.plain(n, 'value', max), multiline: n.multiline === true || undefined, history: n.history === true || undefined, min_length: Math.trunc(c.num(n, 'min_length', p, 0, max, 0)) || undefined, max_length: max }; },
   number: (c, n, p) => { const min = c.num(n, 'min', p, -1e15, 1e15), max = c.num(n, 'max', p, min ?? -1e15, 1e15); return { ...c.field(n, p), placeholder: c.plain(n, 'placeholder', 100), min, max, step: c.num(n, 'step', p, 1e-6, 1e15), value: c.num(n, 'value', p, min ?? -1e15, max ?? 1e15) }; },
   slider: (c, n, p) => { const min = c.num(n, 'min', p, -1e9, 1e9, 0), max = c.num(n, 'max', p, -1e9, 1e9, 100); if (max <= min) throw bad(`${p}.max`, 'must be more than min'); return { ...c.field(n, p), min, max, step: c.num(n, 'step', p, 1e-6, max - min, 1), value: c.num(n, 'value', p, min, max, min) }; },
   toggle: (c, n, p) => ({ ...c.field(n, p), value: n.value === true }),
-  select: (c, n, p) => oneOf(c, n, p, MAX.options),
+  select: (c, n, p) => {
+    const source = c.source(n, p), multiple = n.multiple === true, options = source ? [] : c.options(n, p, MAX.options), cap = source ? MAX.options : options.length;
+    const out = { ...c.field(n, p), placeholder: c.plain(n, 'placeholder', 100), source, include_everyone: source === 'roles' && n.include_everyone === true ? true : undefined, options };
+    if (!multiple) { const v = n.value == null ? undefined : String(n.value); return { ...out, value: source ? v : options.some(o => o.value === v) ? v : undefined }; }
+    const vals = Array.isArray(n.value) ? n.value.map(String) : [];
+    return { ...out, multiple: true, value: source ? vals.slice(0, cap) : options.filter(o => vals.includes(o.value)).map(o => o.value), ...bounds(c, n, p, cap) };
+  },
   radio: (c, n, p) => oneOf(c, n, p, 25),
   checkboxes: (c, n, p) => {
-    const options = c.options(n, p, 25), vals = Array.isArray(n.value) ? n.value.map(String) : [];
-    return { ...c.field(n, p), options, value: options.filter(o => vals.includes(o.value)).map(o => o.value), min: Math.trunc(c.num(n, 'min', p, 0, options.length, 0)) || undefined, max: n.max === undefined ? undefined : Math.trunc(c.num(n, 'max', p, 1, options.length)) };
+    const source = c.source(n, p), options = source ? [] : c.options(n, p, 25), vals = Array.isArray(n.value) ? n.value.map(String) : [], cap = source ? MAX.options : options.length;
+    return { ...c.field(n, p), source, include_everyone: source === 'roles' && n.include_everyone === true ? true : undefined, options, value: source ? vals.slice(0, cap) : options.filter(o => vals.includes(o.value)).map(o => o.value), ...bounds(c, n, p, cap) };
+  },
+  // seconds, typed as a number and a unit; what the plugin gets is whole seconds
+  duration: (c, n, p) => {
+    const min = c.num(n, 'min', p, 0, 3.2e9), max = c.num(n, 'max', p, min ?? 0, 3.2e9);
+    let units = ['hours', 'days', 'weeks'];
+    if (n.units !== undefined && n.units !== null) {
+      units = c.list(n, 'units', p, 4, 1).map((u, i) => { if (!Object.hasOwn(UNITS, u)) throw bad(`${p}.units[${i}]`, `must be one of ${Object.keys(UNITS).join(', ')}`); return u; });
+      units = Object.keys(UNITS).filter(u => units.includes(u));
+    }
+    const v = c.num(n, 'value', p, min ?? 0, max ?? 3.2e9);
+    return { ...c.field(n, p), min: min === undefined ? undefined : Math.ceil(min), max: max === undefined ? undefined : Math.floor(max), units, value: v === undefined ? undefined : Math.round(v) };
+  },
+  // a moment: ms since 1970 (date, datetime); in "time" mode seconds since midnight in the viewer's own time zone
+  datetime: (c, n, p) => {
+    const mode = c.pick(n, 'mode', ['date', 'time', 'datetime'], p, 'datetime'), hi = mode === 'time' ? 86399 : 8.64e15;
+    const min = c.num(n, 'min', p, 0, hi), max = c.num(n, 'max', p, min ?? 0, hi);
+    return { ...c.field(n, p), mode, min, max, value: c.num(n, 'value', p, min ?? 0, max ?? hi) };
   },
   // actions: one of id (the plugin hears about it), url (opens it) or copy (puts it on the clipboard)
   button: (c, n, p) => {
@@ -188,6 +254,8 @@ const NODES = {
     return { ...out, id: c.id(n, p), value: c.plain(n, 'value', 100), submit: n.submit === false ? false : undefined, confirm: confirmOf(n) };
   },
 };
+// min / max of what a multi-pick may choose
+function bounds(c, n, p, cap) { return { min: Math.trunc(c.num(n, 'min', p, 0, cap, 0)) || undefined, max: n.max === undefined ? undefined : Math.trunc(c.num(n, 'max', p, 1, Math.max(cap, 1))) }; }
 // { title, text?, button? } (or only the title): clients ask before they send it
 function confirmOf(n) {
   if (n.confirm === undefined || n.confirm === null) return undefined;
@@ -243,8 +311,25 @@ const hasManagerNodes = nodes => (nodes || []).some(n => n.only === 'managers' |
 const splits = view => hasManagerNodes(view?.body) || hasManagerNodes(view?.header);
 const rootOf = view => view?.body || view?.header || [];
 
+// ---------- pickers ----------
+// select / checkboxes with a `source` carry no options of their own: the homeserver lists the community's roles, channels or members
+// when it builds the view for a person (provider(source, node) -> [{ value, label, color?, group? }]), and again when they send it back
+const sourced = n => (n.type === 'select' || n.type === 'checkboxes') && !!n.source;
+const hasSources = nodes => (nodes || []).some(n => sourced(n) || hasSources(n.children));
+function fillSources(nodes, provider) {
+  return (nodes || []).map(n => {
+    let out = n;
+    if (sourced(n)) {
+      const options = provider(n.source, n) || [], have = new Set(options.map(o => o.value));
+      out = { ...n, options, value: Array.isArray(n.value) ? n.value.filter(x => have.has(x)) : have.has(n.value) ? n.value : undefined };
+    }
+    return n.children ? { ...out, children: fillSources(n.children, provider) } : out;
+  });
+}
+const fillView = (view, provider) => (!view || !hasSources(view.body) && !hasSources(view.header) ? view : { ...view, ...(view.body ? { body: fillSources(view.body, provider) } : {}), ...(view.header ? { header: fillSources(view.header, provider) } : {}) });
+
 // ---------- someone used it ----------
-const INPUTS = new Set(['input', 'number', 'slider', 'toggle', 'select', 'radio', 'checkboxes']);
+const INPUTS = new Set(['input', 'number', 'slider', 'toggle', 'select', 'radio', 'checkboxes', 'duration', 'datetime']);
 // the node that was used, and the form it is in (null: none)
 function find(nodes, id, form = null) {
   for (const n of nodes || []) {
@@ -258,12 +343,15 @@ function inputsIn(nodes, out = []) {
   for (const n of nodes || []) { if (INPUTS.has(n.type)) out.push(n); else if (n.children && n.type !== 'form') inputsIn(n.children, out); }
   return out;
 }
+const lengthOf = s => { const u = Object.entries(UNITS).reverse().find(([, k]) => s >= k && s % k === 0) || ['seconds', 1]; return `${s / u[1]} ${u[0]}`; };
 const given = v => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length);
 // one value -> what the plugin gets, or { error }
 function checkValue(n, v) {
   if (n.type === 'toggle') return { value: v === undefined ? n.value : v === true };
-  if (n.type === 'checkboxes') {
-    const picked = n.options.filter(o => !o.disabled && (Array.isArray(v) ? v : n.value).map(String).includes(o.value)).map(o => o.value);
+  if (n.type === 'checkboxes' || (n.type === 'select' && n.multiple)) {
+    const want = (v === undefined ? n.value : Array.isArray(v) ? v : [v]).map(String);
+    const picked = n.options.filter(o => !o.disabled && want.includes(o.value)).map(o => o.value);
+    if (n.source && v !== undefined && Array.isArray(v) && new Set(v.map(String)).size !== picked.length) return { error: 'One of those is not here anymore.' };
     const least = Math.max(n.min || 0, n.required ? 1 : 0);
     if (picked.length < least) return { error: least === 1 ? 'Pick at least one.' : `Pick at least ${least}.` };
     if (n.max && picked.length > n.max) return { error: `Pick at most ${n.max}.` };
@@ -271,6 +359,15 @@ function checkValue(n, v) {
   }
   if (!given(v)) return n.required ? { error: n.type === 'select' || n.type === 'radio' ? 'Pick one.' : 'This is needed.' } : { value: n.type === 'input' ? '' : null };
   if (n.type === 'select' || n.type === 'radio') return n.options.some(o => o.value === String(v) && !o.disabled) ? { value: String(v) } : { error: 'Pick one of the options.' };
+  if (n.type === 'duration' || n.type === 'datetime') {
+    const x = Number(v);
+    if (!Number.isFinite(x) || typeof v === 'boolean') return { error: n.type === 'duration' ? 'This needs to be a length of time.' : 'This needs to be a date or time.' };
+    const y = n.type === 'duration' || n.mode === 'time' ? Math.round(x) : Math.trunc(x), time = n.type === 'datetime' && n.mode === 'time';
+    if (time && (y < 0 || y > 86399)) return { error: 'This needs to be a time of day.' };
+    if (n.min !== undefined && y < n.min) return { error: n.type === 'duration' ? `At least ${lengthOf(n.min)}.` : 'That is too early.' };
+    if (n.max !== undefined && y > n.max) return { error: n.type === 'duration' ? `At most ${lengthOf(n.max)}.` : 'That is too late.' };
+    return { value: y };
+  }
   if (n.type === 'number' || n.type === 'slider') {
     const x = Number(v);
     if (!Number.isFinite(x)) return { error: 'This needs to be a number.' };
@@ -285,7 +382,8 @@ function checkValue(n, v) {
   return { value: n.multiline ? s : s.replace(/\n/g, ' ') };
 }
 // what someone pressed, checked against the nodes they can see -> { id, value, values }. Throws when it isn't there or an input is wrong.
-function resolve(nodes, id, value, values) {
+function resolve(nodes, id, value, values, provider) {
+  if (provider) nodes = fillSources(nodes, provider);
   const hit = find(nodes, String(id ?? ''));
   if (!hit) throw err('unknown_action', 404);
   const { node, form } = hit;
@@ -306,4 +404,4 @@ function resolve(nodes, id, value, values) {
   return { id: node.id, value: node.value ?? null, values: out, node };
 }
 
-module.exports = { VERSION, MAX, TONES, ICONS, NODES, ID, rich, plainOf, cleanView, cleanMessageExtras, cleanParts, cleanLine, viewFor, splits, rootOf, prune, resolve, find, str, isObj };
+module.exports = { VERSION, SOURCES, hasSources, fillSources, fillView, MAX, TONES, ICONS, NODES, ID, rich, plainOf, cleanView, cleanMessageExtras, cleanParts, cleanLine, viewFor, splits, rootOf, prune, resolve, find, str, isObj };

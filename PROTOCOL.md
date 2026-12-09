@@ -151,7 +151,7 @@ Legacy Nookara communities may be read-only: server objects include `read_only: 
 - `accounts` and `login` are the homeserver's account settings and where to sign in (§4a); `login` is only there when accounts are hosted here. `accounts_mode` and `registration` stay for old clients.
 - `features.signing` is false in local mode. `features.youtube` is true only when the optional yt-dlp player works (§15).
 - `features.emoji_links`: this homeserver answers `GET /emojis/<eid>`; `features.emoji_numbers`: also with the id as a number (§6.1.2).
-- `features.dynamic_ui` is the version of §18 (plugins, also Ember Link); `features.bridges` says which bridge bots the owner has configured (§16; CloudLink needs none, §17).
+- `features.dynamic_ui` is the version of §18 (plugins, also Ember Link); `features.ui_charts: true` says it has `chart`, `sparkline`, `stat`, `duration`, `datetime` and `source` pickers (§18.4); `features.bridges` says which bridge bots the owner has configured (§16; CloudLink needs none, §17).
 - `protocol` stays `1` for old clients; `protocol_version: 2` says the homeserver hosts many servers (§5a).
 - `homeserver` is the homeserver itself: its `domain` (the part after `@` in a server address) and its own `name` / `description` / `icon_url` (the same values as the top-level ones).
 - `communities` are the **listed** servers only; `communities_count` counts all of them.
@@ -2131,6 +2131,9 @@ Every part is `{ type, … }`. Any of them may have `only: "managers"`: it is ta
 | `progress` | `value`, `max` (100), `label`, `tone` |
 | `time` | `at` (ms since 1970), `style`: `relative` ("3 minutes ago"), `duration` ("3 h 12 min", counts up from `at`), `countdown`, `date`, `time`; `label`, `icon`. Clients keep it up to date themselves |
 | `log` | `id`, `empty`, `tall`: lines sent with `log.append` (18.8) |
+| `chart` | `kind` (`bar`, `line`, `area`, `pie`), `labels: [text]` (200, each 40; pie 12), `series: [{ name (40), values: [number], tone or color: "#rrggbb" }]` (6; pie exactly 1), `title`, `stacked` (bar, area), `horizontal` (bar: good for top lists), `height` (`small`, `medium`, `large`), `x_label`, `y_label`, `format` (`number`; `percent`: 42 means 42%; `duration`: values are seconds). Every series has one value per label; a value that isn't a finite number is refused with its path (`series[0].values[3]`), a pie's can't be negative. Clients draw it themselves, with axes, a legend for more than one series, and the numbers on hover |
+| `sparkline` | `values: [number]` (2–200), `tone`, `label`, `value_text`: a tiny line for a tile |
+| `stat` | `label`, `value` (text, 40), `delta` (text, 20, like `+12%`), `tone`, `icon`, `values` (a sparkline): a tile for a number; put several in a `grid` |
 
 | Inputs | all have `id`, `label`, `hint`, `required`, `disabled` |
 | --- | --- |
@@ -2138,8 +2141,12 @@ Every part is `{ type, … }`. Any of them may have `only: "managers"`: it is ta
 | `number` | `value`, `placeholder`, `min`, `max`, `step` |
 | `slider` | `value`, `min` (0), `max` (100), `step` |
 | `toggle` | `value` |
-| `select`, `radio` | `options: [{ value, label, hint, disabled }]` or plain strings (100, radio 25), `value`, `placeholder` |
-| `checkboxes` | `options` (25), `value: [value]`, `min`, `max` |
+| `select`, `radio` | `options: [{ value, label, hint, color, group, disabled }]` or plain strings (100, radio 25), `value`, `placeholder`. `select` also takes `source` (below) and `multiple: true`: then `value` is a list and `min` / `max` count the picks |
+| `checkboxes` | `options` (25), `value: [value]`, `min`, `max`; also `source` |
+| `duration` | `value`, `min`, `max` (seconds), `units` (any of `minutes`, `hours`, `days`, `weeks`; default `hours`, `days`, `weeks`): a number and a unit. What comes back is whole seconds |
+| `datetime` | `value`, `min`, `max`, `mode` (`date`, `time`, `datetime`; default `datetime`): the native pickers. What comes back is ms since 1970; in `time` mode (`value`, `min`, `max` too) it is seconds since midnight in the viewer's own time zone, 0–86399 |
+
+**Pickers.** A `select` or `checkboxes` with `source` has no `options` of its own: `roles`, `channels` (text channels), `voice_channels` or `members` of the server the view or message belongs to. The homeserver fills `options` in when it builds the view for someone, as `{ value, label, color?, group? }`, and a client shows a role's `color` as a dot, a channel's `#`, and the channel's category as its `group` (a client without groups shows `group / label`). `roles` leaves out `@everyone` and roles only bots hold unless `include_everyone: true`; `channels` and `voice_channels` only list what that person can see (up to 100), in a message (the same for everyone) only what nobody is kept out of; `members` is the first 100 people, bots left out (the value is their principal). Values are Ember ids (`rid`, `cid`, principal). What comes back is checked against the whole server: one that is gone, or of another kind, is `400 invalid_values` for that input. A live update to everyone (`dynamic_view` for the whole channel) lists the channels all can see; opening the channel lists them for the person.
 
 There is no password input on purpose: other people's plugins have no business asking for one.
 
@@ -2170,6 +2177,8 @@ What people do in the channel reaches the plugin as `message { id, channel, auth
 Someone presses a button (or an item of a `list` with an `id`):
 
 `POST /api/v1/dynamic/channels/:cid/action { id, value?, values? }`. `values` has the inputs by id: the ones in the same `form`, or the ones in no form. The homeserver checks that this person can see that part, that it isn't disabled, and every value against its input, before the plugin hears anything: `400 invalid_values { errors: { <id>: text } }`, `404 unknown_action` (the view changed: fetch it again), `409 action_disabled`.
+
+The same goes for the parts under a bot's message (§14.3), whose `INTERACTION_CREATE` has the checked `data.ui.values`.
 
 Then the plugin gets `action { req, channel, message?, id, value, values, personal?, user: { id, username, display_name, avatar, color, manager } }` and answers within 10 s:
 

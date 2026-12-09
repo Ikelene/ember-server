@@ -175,7 +175,7 @@ function ephView(it, id, d, thinking = false) {
   const bot = commUser(it.botId);
   return {
     id, ephemeral: true, interaction_id: it.id, channel: it.cid, server: it.sid, system: false, author: auth.userView(bot), body: d.content ?? '', embeds: d.embeds || undefined,
-    components: d.components || undefined, app: d.ui?.length ? { bot: true, ui: d.ui } : undefined, attachments: d.attachments || [], created_at: d.created_at || Date.now(), edited_at: d.edited_at || null, thinking: thinking || undefined,
+    components: d.components || undefined, app: d.ui?.length ? { bot: true, ui: U.hasSources(d.ui) ? U.fillSources(d.ui, require('./plugins/sources').provider(C.snapById(it.communityId), it.userId)) : d.ui } : undefined, attachments: d.attachments || [], created_at: d.created_at || Date.now(), edited_at: d.edited_at || null, thinking: thinking || undefined,
     interaction: it.type === 2 ? { id: it.id, type: 2, name: it.name, user: (u => ({ id: u?.principal, username: u?.username, display_name: u?.display_name || null, pfp: u?.pfp || null }))(commUser(it.userId)) } : undefined,
   };
 }
@@ -444,7 +444,7 @@ async function runUi(me, id, body) {
   const { ch, c, snap } = C.findChannel(cid, me), t = messageTarget(me, c, snap, ch, id), bot = commUser(t.botId);
   const until = MOD().timeoutUntil(c, me.id);
   if (until) throw err('timed_out', 403, { until });
-  const b = U.isObj(body) ? body : {}, hit = U.resolve((t.eph ? t.eph.app : K.json(t.row.app, null))?.ui || [], b.id, b.value, b.values);
+  const b = U.isObj(body) ? body : {}, hit = U.resolve((t.eph ? t.eph.app : K.json(t.row.app, null))?.ui || [], b.id, b.value, b.values, require('./plugins/sources').provider(snap, me.id, { all: true }));
   const message = t.eph ? ephDiscord(t.owner, t.eph) : B().messageObj(M().withReactions([M().viewById(t.row.id, snap)])[0], c, snap);
   const it = open({ bot, c, ch, user: me, type: 3, name: hit.id });
   it.message = t.eph ? { eph: t.eph.id } : { real: t.row.id };
