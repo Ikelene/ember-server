@@ -94,7 +94,7 @@ function purge(c) { const r = rowOf(c); if (r) drop(r); }
 // the server's name or icon changed: open clients redraw the name and picture on its messages
 function identityChanged(c) {
   const r = rowOf(c);
-  if (r) require('./gateway').emit(c.id, { type: 'chat_identity_update', user: auth.userView(auth.userById(r.user_id)), previous_username: r.principal });
+  if (r) require('./gateway').emit(c.id, { type: 'chat_identity_update', user: auth.userView(auth.userById(r.user_id)), previous_username: c.name });
 }
 // the community a system bot belongs to (null for anyone else)
 const communityOf = userId => { const r = db.get('SELECT system_sid FROM bots WHERE user_id = ? AND system_sid IS NOT NULL', Number(userId)); return r ? db.get('SELECT * FROM communities WHERE id = ?', r.system_sid) : null; };
