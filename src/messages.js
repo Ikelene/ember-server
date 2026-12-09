@@ -7,6 +7,7 @@ const auth = require('./auth');
 const signing = require('./signing');
 const gateway = require('./gateway');
 const C = require('./communities');
+const U = () => require('./plugins/ui');
 const { P } = require('./perms');
 const notify = require('./notify');
 const { err, clean, limiter, normalizeOrigin } = require('./util');
@@ -115,6 +116,12 @@ function stickerOf(tid) {
   const s = db.get('SELECT * FROM stickers WHERE tid = ?', tid);
   return s ? { tid: s.tid, name: s.name, url: C.stickerView(s).url, animated: !!s.animated, ...(C.stickerView(s).origin ? { origin: C.stickerView(s).origin } : {}) } : { tid, name: null, url: null, animated: false, deleted: true };
 }
+// the parts on a message list their roles / channels for everyone (§18.4 `source`); the answer is checked against the whole server
+function appView(raw, snap) {
+  const app = json(raw, undefined);
+  if (!app?.ui || !raw.includes('"source"') || !U().hasSources(app.ui)) return app;
+  return { ...app, ui: U().fillSources(app.ui, require('./plugins/sources').provider(snap, null)) };
+}
 function messageView(r, snap) {
   const c = snap.c;
   const author = r.system ? null
@@ -140,7 +147,7 @@ function messageView(r, snap) {
     signature: require('./moved-signatures').view(r),
     verified: r.sig_kid ? (r.verified == null ? null : !!r.verified) : null,
     ...(r.bridge ? { bridge: r.bridge } : {}),
-    ...(r.app ? { app: json(r.app, undefined) } : {}), // what a plugin put on it: badges, colour, style, parts to press (PROTOCOL §18.6)
+    ...(r.app ? { app: appView(r.app, snap) } : {}), // what a plugin put on it: badges, colour, style, parts to press (PROTOCOL §18.6)
     ...(r.poll ? { poll: POLLS().view(r) } : {}),
     ...(r.captcha ? { captcha: CAPTCHA().view(r) } : {}), // a bot's "prove you're human" (PROTOCOL §6.10)
     ...(r.sticker_id ? { sticker: stickerOf(r.sticker_id) } : {}),
