@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const WebSocket = require('ws');
-const { BotPresence, HEARTBEAT_TIMEOUT, presence } = require('../src/bot-presence');
+const { BotPresence, HEARTBEAT_TIMEOUT, presence, customOf } = require('../src/bot-presence');
 const { startServer } = require('../src/index');
 const db = require('../src/db');
 const auth = require('../src/auth');
@@ -71,13 +71,13 @@ test.after(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function connect(status = 'invisible', useToken = token) {
+async function connect(status = 'invisible', useToken = token, extra = {}) {
   const ws = new WebSocket(base.replace(/^http/, 'ws') + '/bot/gateway');
   clients.push(ws);
   const frames = [];
   ws.on('message', raw => frames.push(JSON.parse(raw)));
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  ws.send(JSON.stringify({ op: 2, d: { token: useToken, presence: { status } } }));
+  ws.send(JSON.stringify({ op: 2, d: { token: useToken, presence: { status, ...extra } } }));
   if (useToken === token) {
     for (let i = 0; i < 100 && !frames.some(f => f.t === 'READY'); i++) await sleep(10);
     assert.ok(frames.some(f => f.t === 'READY'));
@@ -149,4 +149,54 @@ test('stale READY socket is swept without waiting for close; removed members rec
   assert.ok(!human.frames.some(f => f.type === 'chat_presence' && f.user_id === bot.id));
   assert.ok(!other.frames.some(f => f.type === 'chat_presence' && f.user_id === bot.id));
   ws.terminate();
+});
+
+test('custom status: both shapes, cleaned, cleared', () => {
+  assert.equal(customOf({ custom_status: { text: 'ikelene.net', emoji_name: '\u{1F380}' } }), '\u{1F380} ikelene.net');
+  assert.equal(customOf({ activities: [{ type: 4, name: 'Custom Status', state: 'ikelene.net', emoji: { name: '\u{1F380}' } }] }), '\u{1F380} ikelene.net');
+  assert.equal(customOf({ activities: [{ type: 0, name: 'a game' }] }), null, 'no custom activity = cleared');
+  assert.equal(customOf({ custom_status: null }), null);
+  assert.equal(customOf({ custom_status: 'plain text' }), 'plain text');
+  assert.equal(customOf({ status: 'online' }), undefined, 'nothing said = unchanged');
+  assert.equal(customOf({ custom_status: { text: 'a\n\u202eb   c' } }), 'a b c');
+  assert.equal(customOf({ custom_status: { text: 'x'.repeat(300) } }).length, 128);
+  assert.equal(customOf({ custom_status: { text: 'hi', emoji_name: 'kiyori_wave' } }), 'hi', 'a custom emoji name is dropped');
+  assert.equal(customOf({ custom_status: { text: '  ', emoji_name: '' } }), null);
+});
+
+test('custom status: IDENTIFY sets it, op 3 changes and clears it, members hear it, going offline drops it', async () => {
+  // (an earlier test made the owner leave Camp: a server of its own)
+  const sid2 = (await owner.a.post('/api/v1/servers', { name: 'Den' })).body.server.sid;
+  db.run('UPDATE bots SET gallery_id = NULL WHERE user_id = ?', Number(bot.id.slice(2))); // (an earlier test made it a gallery bot)
+  assert.equal((await owner.a.post('/api/v1/bots/by-name/dotbot/add', { sid: sid2 })).status, 200);
+  const botMember = async () => (await owner.a.get(`/api/v1/servers/${sid2}/members`)).body.members.find(m => m.id === bot.id);
+  const fresh = await wsClient(base).login(owner.session); clients.push(fresh.ws);
+  const uid = Number(bot.id.slice(2));
+  const ws = await connect('online', token, { custom_status: { text: 'ikelene.net', emoji_name: '\u{1F380}' } });
+  const on = await fresh.waitFor(f => f.type === 'chat_presence' && f.user_id === bot.id && f.presence === 'online');
+  assert.equal(on.custom_status, '\u{1F380} ikelene.net');
+  assert.equal((await botMember()).custom_status, '\u{1F380} ikelene.net');
+  fresh.frames.length = 0;
+  ws.send(JSON.stringify({ op: 3, d: { since: null, afk: false, status: 'online', activities: [{ type: 4, name: 'Custom Status', state: 'busy making music' }] } }));
+  const changed = await fresh.waitFor(f => f.type === 'chat_presence' && f.user_id === bot.id && f.custom_status === 'busy making music');
+  assert.equal(changed.presence, 'online');
+  assert.equal((await botMember()).custom_status, 'busy making music');
+  fresh.frames.length = 0;
+  ws.send(JSON.stringify({ op: 3, d: { status: 'online', activities: [] } }));
+  const cleared = await fresh.waitFor(f => f.type === 'chat_presence' && f.user_id === bot.id);
+  assert.equal(Object.hasOwn(cleared, 'custom_status'), false);
+  assert.equal(Object.hasOwn(await botMember(), 'custom_status'), false);
+  ws.send(JSON.stringify({ op: 3, d: { custom_status: { text: 'back' } } }));
+  await fresh.waitFor(f => f.type === 'chat_presence' && f.user_id === bot.id && f.custom_status === 'back');
+  for (let i = 0; i < 8; i++) ws.send(JSON.stringify({ op: 3, d: { custom_status: { text: 'spam ' + i } } }));
+  await sleep(2300);
+  assert.notEqual(presence.customStatus(uid), 'spam 7', 'op 3 is limited to 5 a minute');
+  await close(ws);
+  for (let i = 0; i < 100 && presence.status(uid) === 'online'; i++) await sleep(10); // (the server hears the close a moment later)
+  assert.equal(presence.customStatus(uid), null);
+  assert.equal(presence.custom.has(uid), false, 'forgotten, not just hidden');
+  assert.equal(Object.hasOwn(await botMember(), 'custom_status'), false);
+  const ws2 = await connect();
+  assert.equal(presence.customStatus(uid), null, 'a new session starts without one');
+  ws2.terminate();
 });

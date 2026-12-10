@@ -336,6 +336,15 @@ function onConnection(ws, req) {
     if (!ev || typeof ev !== 'object') return;
     if (!gateways.has(g) || ws.readyState !== 1) return;
     if (ev.op === 1) { g.last = Date.now(); ws.send(JSON.stringify({ op: 11 })); return; }
+    if (ev.op === 3) { // UPDATE_PRESENCE: only the custom status is used (a READY bot is always online, §14)
+      if (!g.botId || g.system) return; // (a system bot has no presence)
+      const now = Date.now();
+      g.presenceAt = (g.presenceAt || []).filter(t => now - t < 60000);
+      if (g.presenceAt.length >= 5) return; // (Discord's limit: 5 a minute; more are dropped)
+      g.presenceAt.push(now);
+      presence.setCustom(g.botId, ev.d);
+      return;
+    }
     if (ev.op === 4 || ev.op === 40) {
       const me = g.botId && auth.userById(g.botId);
       if (me && !auth.systemOf(me.principal)) botVoice.handleOp(g, me, ev); // (a system bot has no voice)
@@ -350,6 +359,8 @@ function onConnection(ws, req) {
       clearTimeout(noIdentify);
       const list = guildsOf(u.id);
       gwSend(g, 'READY', { v: 1, user: userObj(u), guilds: list.map(c => ({ id: String(c.id), unavailable: true })), session_id: crypto.randomBytes(8).toString('hex'), resume_gateway_url: gatewayUrl(), application: { id: String(u.id), flags: 0 } });
+      g.system = !!auth.systemOf(u.principal);
+      if (ev.d?.presence && !g.system) presence.setCustom(u.id, ev.d.presence); // (before add: the online notice carries it)
       presence.add(g);
       for (const c of list) gwSend(g, 'GUILD_CREATE', guildObj(c, C.snapOf(c), true, u));
     }
