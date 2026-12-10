@@ -179,3 +179,9 @@ test('a plugin channel lists the server\'s roles, channels and members for each 
     assert.equal((await sent({ people: ['u:nobody'] })).body.errors.people.length > 0, true);
   } finally { p.close(); await inst.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test('time: size (a big countdown)', () => {
+  const [t] = clean([{ type: 'time', at: 1.8e12, style: 'countdown', size: 'large', label: 'draws in' }]);
+  assert.deepEqual(t, { type: 'time', at: 1.8e12, style: 'countdown', size: 'large', label: 'draws in' });
+  assert.equal(clean([{ type: 'time', at: 1 }])[0].size, undefined);
+  bad([{ type: 'time', at: 1, size: 'huge' }], 'message.ui[0].size');
+});

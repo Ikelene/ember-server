@@ -2158,7 +2158,7 @@ Every part is `{ type, … }`. Any of them may have `only: "managers"`: it is ta
 | `fields` | `items: [{ label, value, icon }]` (50) |
 | `list` | `items: [{ value, title, text, image, pixelated, icon, tone, badges }]` (200), `layout` (`list`, `grid`), `empty`. With an `id` every item can be pressed and needs a `value` of its own; `confirm` as on buttons |
 | `progress` | `value`, `max` (100), `label`, `tone` |
-| `time` | `at` (ms since 1970), `style`: `relative` ("3 minutes ago"), `duration` ("3 h 12 min", counts up from `at`), `countdown`, `date`, `time`; `label`, `icon`. Clients keep it up to date themselves |
+| `time` | `at` (ms since 1970), `style`: `relative` ("3 minutes ago"), `duration` ("3 h 12 min", counts up from `at`), `countdown`, `date`, `time`; `label`, `icon`, `size` (`small`, `normal`, `large`: a big clock, and a `large` countdown or duration always shows seconds). Clients keep it up to date themselves |
 | `log` | `id`, `empty`, `tall`: lines sent with `log.append` (18.8) |
 | `chart` | `kind` (`bar`, `line`, `area`, `pie`), `labels: [text]` (200, each 40; pie 12), `series: [{ name (40), values: [number], tone or color: "#rrggbb" }]` (6; pie exactly 1), `title`, `stacked` (bar, area), `horizontal` (bar: good for top lists), `height` (`small`, `medium`, `large`), `x_label`, `y_label`, `format` (`number`; `percent`: 42 means 42%; `duration`: values are seconds). Every series has one value per label; a value that isn't a finite number is refused with its path (`series[0].values[3]`), a pie's can't be negative. Clients draw it themselves, with axes, a legend for more than one series, and the numbers on hover |
 | `sparkline` | `values: [number]` (2–200), `tone`, `label`, `value_text`: a tiny line for a tile |

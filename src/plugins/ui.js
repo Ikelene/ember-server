@@ -181,7 +181,7 @@ const NODES = {
   },
   progress: (c, n, p) => ({ label: c.plain(n, 'label', 100), max: c.num(n, 'max', p, 0, 1e15, 100), value: c.num(n, 'value', p, 0, 1e15, 0), tone: c.pick(n, 'tone', TONES, p) }),
   // a moment clients keep up to date by themselves (an uptime needs no new view every second)
-  time: (c, n, p) => { const at = c.num(n, 'at', p, 0, 8.64e15); if (at === undefined) throw bad(`${p}.at`, 'is required (milliseconds since 1970)'); return { at, style: c.pick(n, 'style', ['relative', 'duration', 'countdown', 'date', 'time'], p, 'relative'), label: c.plain(n, 'label', 100), icon: c.icon(n.icon) }; },
+  time: (c, n, p) => { const at = c.num(n, 'at', p, 0, 8.64e15); if (at === undefined) throw bad(`${p}.at`, 'is required (milliseconds since 1970)'); return { at, style: c.pick(n, 'style', ['relative', 'duration', 'countdown', 'date', 'time'], p, 'relative'), label: c.plain(n, 'label', 100), icon: c.icon(n.icon), size: c.pick(n, 'size', ['small', 'normal', 'large'], p) }; },
   // lines sent with log.append; the view only says where they go
   log: (c, n, p) => ({ id: c.id(n, p), empty: c.plain(n, 'empty', 200), tall: n.tall === true || undefined }),
   chart: (c, n, p) => {
