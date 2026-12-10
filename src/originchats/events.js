@@ -27,6 +27,15 @@ module.exports = {
   // a pin is an update and then this, and only this one says that it was about a pin
   chat_pins_update: (x, f) => { const a = of(x, f.channel), m = x.updated; x.updated = null; if (a && m) x.say(pinned(a, m.id, m.pinned)); },
   chat_message_pinned: (x, f) => { const a = of(x, f.channel); if (a) x.say(pinned(a, f.id, f.pinned)); },
+  // a bot's private answer to a command this person ran (interactions.js push), and later changes to it; never stored
+  chat_interaction_message: (x, f) => {
+    const a = f.server === x.sid && of(x, f.channel); if (!a) return;
+    if (f.op === 'delete') return x.say({ cmd: 'message_delete', channel: a.channel, id: String(f.message.id) });
+    const message = a.s.message(f.message, x.me, x.place, { live: true });
+    x.say(f.op === 'create' ? { cmd: 'message_new', channel: a.channel, message } : { cmd: 'message_edit', channel: a.channel, id: message.id, content: message.content, message });
+  },
+  // the bots' commands changed (one joined, left or registered new ones): the whole list again
+  chat_commands_update: x => x.later('slash', s => ({ cmd: 'slash_list', commands: require('./slash').list(s, x.me) })),
   chat_message_delete: (x, f) => { const a = of(x, f.channel); if (a) x.say({ cmd: 'message_delete', channel: a.channel, id: String(f.id) }); },
   chat_reactions: (x, f) => {
     const a = of(x, f.channel); if (!a) return;

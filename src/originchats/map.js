@@ -263,6 +263,12 @@ class Space {
         if (r.count > r.users.length) (out.reaction_counts ||= {})[key] = r.count;
       }
     }
+    // "X used /cmd" on a bot's answer: who ran which command (their app shows it above the message), a subcommand named the way
+    // slash.js lists it ("tools-ping", not "tools ping"). A private answer is theirs alone
+    const i = m.interaction, by = i?.user?.id ? i.user : null;
+    if (i?.name && by) out.interaction = { command: String(i.name).replace(/ /g, '-'), username: nameOf(by), user_id: idOf(by.id) };
+    if (m.ephemeral) out.ephemeral = true;
+    if (m.thinking && !out.content) out.content = `${out.user.replace(/~.*$/, '')} is thinking...`;
     out.pings = this.pings(m, me);
     return out;
   }

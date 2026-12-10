@@ -535,6 +535,78 @@ test('self-hosting: certificates only for its servers addresses, and the check s
   config.update({ originchats: { host: '' } });
 });
 
+test('slash commands: Ember bots\' commands in their app, run as them, and the answer says who ran what', async () => {
+  const made = (await owner.post('/api/v1/bots', { name: 'Quoter', description: 'quotes' })).body, token = made.token;
+  assert.equal((await owner.post('/api/v1/bots/by-name/quoter/add', { sid: cove.sid })).status, 200);
+  const botCall = async (method, p, body, auth = true) => {
+    require('../src/routes/botapi')._hits.reset();
+    const r = await fetch(base + '/bot/v1' + p, { method, headers: { ...(auth ? { Authorization: 'Bot ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, body: r.status === 204 ? null : await r.json() };
+  };
+  const gw = new WebSocket(base.replace(/^http/, 'ws') + '/bot/gateway'), frames = [];
+  gw.on('message', d => frames.push(JSON.parse(d)));
+  await new Promise(r => gw.on('open', r));
+  gw.send(JSON.stringify({ op: 2, d: { token } }));
+  const frame = async f => { for (let i = 0; i < 100; i++) { const hit = frames.find(f); if (hit) return hit; await settle(40); } throw new Error('no frame'); };
+  await frame(f => f.t === 'READY');
+  open.push({ ws: gw });
+  const cmd = b => botCall('POST', '/applications/@me/commands', b);
+  assert.equal((await cmd({ name: 'quote', description: 'Make a quote', options: [
+    { type: 6, name: 'user', description: 'Who said it', required: true },
+    { type: 3, name: 'text', description: 'What they said', required: true },
+    { type: 4, name: 'size', description: 'Size' },
+    { type: 3, name: 'style', description: 'Style', choices: [{ name: 'Dark', value: 'dark' }, { name: 'Light', value: 'light' }] },
+    { type: 8, name: 'role', description: 'A role (no box for it over there)' },
+  ] })).status, 201);
+  await cmd({ name: 'tools', description: 'Tools', options: [{ type: 1, name: 'ping', description: 'Ping it' }, { type: 2, name: 'more', description: 'More', options: [{ type: 1, name: 'roll', description: 'Roll', options: [{ type: 10, name: 'max', description: 'Up to', required: true }] }] }] });
+  await cmd({ name: 'grant', description: 'Needs a role', options: [{ type: 8, name: 'role', description: 'Which', required: true }] });
+  await cmd({ name: 'Save quote', type: 3 });
+
+  const mist = await join(MIST);
+  const listed = await mist.ask({ cmd: 'slash_list' });
+  const by = n => listed.commands.find(c => c.name === n);
+  assert.deepEqual(listed.commands.map(c => c.name).sort(), ['quote', 'tools-more-roll', 'tools-ping']); // (grant needs a role, Save quote runs on a message)
+  assert.equal(by('quote').registeredBy, `Quoter~${config.domain()}`);
+  assert.deepEqual(by('quote').options.map(o => [o.name, o.type, o.required]), [['user', 'user', true], ['text', 'str', true], ['size', 'int', false], ['style', 'enum', false]]);
+  assert.deepEqual(by('quote').options[3].choices, ['Dark', 'Light']);
+  assert.deepEqual(by('tools-more-roll').options.map(o => o.type), ['float']);
+  assert.ok((await mist.ask({ cmd: 'capabilities' })).val.includes('slash_call'));
+
+  // a call: the bot gets it as from Ember's own / menu, values turned back into Ember's
+  const call = await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'quote', username: `Quoter~${config.domain()}`, args: { user: `olive~${config.domain()}`, text: 'hi', style: 'Dark', size: 3 } });
+  assert.equal(call.val, true);
+  const ev = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === call.id)).d;
+  const opt = Object.fromEntries(ev.data.options.map(o => [o.name, o.value]));
+  assert.deepEqual([ev.data.name, opt.text, opt.style, opt.size], ['quote', 'hi', 'dark', 3]);
+  assert.equal(ev.data.resolved.users[opt.user].username, 'olive');
+  assert.equal((await botCall('POST', `/interactions/${ev.id}/${ev.token}/callback`, { type: 4, data: { content: 'a quote' } }, false)).status, 204);
+  const answer = (await mist.wait(p => p.cmd === 'message_new' && p.message.content === 'a quote')).message;
+  assert.deepEqual(answer.interaction, { command: 'quote', username: 'Mist', user_id: MIST });
+  assert.equal(answer.user, `Quoter~${config.domain()}`);
+  // and the same answer as history shows it
+  assert.deepEqual((await mist.ask({ cmd: 'message_get', channel: general.name, id: answer.id })).message.interaction, answer.interaction);
+
+  // a private answer reaches only them, marked so
+  const sub = await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'tools-ping' });
+  const ev2 = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === sub.id)).d;
+  assert.deepEqual(ev2.data.options.map(o => o.name), ['ping']);
+  await botCall('POST', `/interactions/${ev2.id}/${ev2.token}/callback`, { type: 4, data: { content: 'pong', flags: 64 } }, false);
+  const eph = (await mist.wait(p => p.cmd === 'message_new' && p.message.content === 'pong')).message;
+  assert.equal(eph.ephemeral, true); assert.equal(eph.interaction.command, 'tools-ping');
+
+  // what can't be run says so, in words their app shows
+  assert.equal((await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'nope' })).val, 'Unknown command');
+  assert.equal((await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'grant' })).val, 'Unknown command');
+  assert.equal((await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'quote', args: { user: 'nobody~nowhere.example', text: 'x' } })).val, 'User not found');
+  assert.match((await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'tools-more-roll', args: { max: 'lots' } })).val, /^Invalid value for argument 'max'/);
+
+  // a new command: the list again, by itself
+  const at = mist.got.length;
+  await cmd({ name: 'hello', description: 'Say hello' });
+  assert.ok((await mist.wait('slash_list', at)).commands.some(c => c.name === 'hello'));
+  gw.close(); await gone(mist);
+});
+
 test('whoever may not be here any more is out', async () => {
   const mist = await join(MIST), other = await connect();
   await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'none', list: [] } } });

@@ -13,6 +13,7 @@ const looks = require('./looks');
 const C = () => require('../communities');
 const M = () => require('../messages');
 const mod = () => require('../moderation');
+const SL = () => require('./slash');
 const str = v => (typeof v === 'string' ? v : '');
 const sec = T.sec;
 const ID = /^\d{1,15}$/;
@@ -105,6 +106,10 @@ const DO = {
     return { ...x.found(s, q, p.offset, 'results', { extra, cid: ch?.cid || null }), query: str(p.query) };
   },
   pings_get: (x, p, s) => x.found(s, 'mentions:me', p.offset, 'messages'),
+
+  // ---------- bot slash commands (slash.js): the list, and running one as Ember's own / menu does ----------
+  slash_list: (x, p, s) => ({ commands: SL().list(s, x.me) }),
+  slash_call: (x, p, s) => SL().call(x, p, s),
 
   // ---------- writing: the event everyone gets is the answer too (conn.js echo) ----------
   message_new: async (x, p, s) => {

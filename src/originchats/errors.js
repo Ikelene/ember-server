@@ -42,6 +42,10 @@ const TEXT = {
   server_full: FULL, plan_limit: FULL, member_cap_reached: FULL,
   remote_not_allowed: NOT_HERE, homeserver_not_allowed: NOT_HERE,
   homeserver_denied: NO_JOIN, banned: NO_JOIN,
+  unknown_command: 'Unknown command',
+  bad_option: e => (e.option ? `Invalid value for argument '${e.option}': ${e.reason || 'not a value it takes'}` : "That command can't be run like that."),
+  bot_offline: "That command's bot is offline right now.",
+  bot_timeout: "That command's bot didn't answer in time.",
   provider_failed: "Rotur didn't confirm your account. Try again in a moment.",
   rotur_blocked: 'Rotur blocked this account.', rotur_parental: "This account's parental controls don't allow this.",
 };
