@@ -150,6 +150,15 @@ for (const mode of ['local', 'nookara']) test(`${mode}: ordinary member uploads,
   const other = db.run("INSERT INTO communities (sid, name, invite_code, owner_id, created_at) VALUES ('sforeign', 'Foreign', 'foreigncode', ?, ?)", c.owner_id, Date.now()).lastInsertRowid;
   db.run('INSERT INTO emojis (eid, community_id, name, file, created_at) VALUES (?, ?, ?, ?, ?)', foreign, Number(other), 'foreign', 'unused.png', Date.now());
   assert.equal((await member.a.put(reactionPath + 'c:' + foreign)).body.error, 'unknown_emoji');
+  // ...unless the client sends its name and picture (another server's or a personal emoji: Use external emojis)
+  await member.a.del(reactionPath + encodeURIComponent(values[1]));
+  assert.equal((await member.a.put(reactionPath + 'c:' + foreign, { name: 'foreign', url: 'http://10.0.0.1/x.png' })).body.error, 'unknown_emoji'); // (https only, no IPs)
+  assert.equal((await member.a.put(reactionPath + 'c:' + foreign, { name: 'foreign', url: 'https://cdn.example.org/e/foreign.png' })).status, 200);
+  const ext = (await reactions()).find(x => x.emoji === 'c:' + foreign);
+  assert.equal(ext.url, 'https://cdn.example.org/e/foreign.png'); assert.equal(ext.name, 'foreign'); assert.equal(ext.count, 1);
+  assert.equal((await owner.a.put(reactionPath + 'c:' + foreign, { name: 'evil', url: 'https://evil.example/x.png' })).status, 200); // (the first copy stays)
+  assert.equal((await reactions()).find(x => x.emoji === 'c:' + foreign).url, 'https://cdn.example.org/e/foreign.png');
+  assert.equal((await reactions()).find(x => x.emoji === 'c:' + foreign).count, 2);
   await override([{ rid: everyone.rid, deny: 1024, allow: 0 }]);
   assert.equal((await member.a.put(reactionPath + encodeURIComponent('\u{1f525}'))).status, 404);
 });

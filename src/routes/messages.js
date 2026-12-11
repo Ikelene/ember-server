@@ -29,7 +29,7 @@ function register(app) {
   });
   app.delete(v1('/messages/:id'), req => { M.deleteMessage(req.params.id, req.user); });
   app.get(v1('/messages/:id/reactions'), req => M.reactors(req.params.id, req.user));
-  app.put(v1('/messages/:id/reactions/:emoji'), req => { M.react(req.params.id, req.user, req.params.emoji, true); });
+  app.put(v1('/messages/:id/reactions/:emoji'), req => { M.react(req.params.id, req.user, req.params.emoji, true, req.body && typeof req.body === 'object' ? req.body : {}); }); // (body: { name, url, animated } for another server's emoji)
   app.delete(v1('/messages/:id/reactions/:emoji'), req => { M.react(req.params.id, req.user, req.params.emoji, false); });
   // polls (PROTOCOL §6.9)
   app.put(v1('/messages/:id/poll/vote'), req => POLLS.vote(req.params.id, req.user, req.body?.answers));

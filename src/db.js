@@ -515,6 +515,12 @@ const MIGRATIONS = [
     if (!has('communities', 'tag')) d.exec('ALTER TABLE communities ADD COLUMN tag TEXT');
     if (!has('communities', 'tag_revoked')) d.exec('ALTER TABLE communities ADD COLUMN tag_revoked INTEGER NOT NULL DEFAULT 0');
   },
+  // v46: emojis of other servers / personal emojis used as reactions here: their name and picture, as the first person who used one
+  // sent them (PROTOCOL §6 Reactions). Keyed per server so one server's copy can't change another's.
+  `CREATE TABLE IF NOT EXISTS reaction_emojis (
+    community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE, eid TEXT NOT NULL, name TEXT NOT NULL,
+    url TEXT NOT NULL, animated INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (community_id, eid)
+  );`,
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet

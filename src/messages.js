@@ -165,9 +165,11 @@ const customReaction = raw => /^(?:c:)?(e[0-9a-f]{10})$/.exec(raw)?.[1]
   || /^<(?:a?):\w{1,32}:(e[0-9a-f]{10})>$/.exec(raw)?.[1]
   || /^\w{1,32}:(e[0-9a-f]{10})$/.exec(raw)?.[1];
 const reactionKey = raw => customReaction(raw) ? `c:${customReaction(raw)}` : raw;
-function reactionImage(raw, emojis) {
+function reactionImage(raw, emojis, ext) {
   const id = customReaction(raw);
   if (!id) return {};
+  const x = ext?.(id); // (this server's copy of another server's emoji comes first: an emoji row with that id belongs elsewhere)
+  if (x) return { emoji_id: id, name: x.name, url: x.url, animated: !!x.animated };
   const e = emojis.get(id);
   const name = e?.name || /^<(?:a?):(\w+):/.exec(raw)?.[1] || 'deleted_emoji';
   return { emoji_id: id, name, url: e ? `${normalizeOrigin(config.publicUrl())}/uploads/${e.file}` : null, animated: !!e?.animated };
@@ -180,6 +182,12 @@ function reactionsFor(ids) {
   const rows = db.raw().prepare(`SELECT r.message_id, r.emoji, u.username, u.principal FROM reactions r JOIN users u ON u.id = r.user_id WHERE r.message_id IN (${db.inList(ids)}) ORDER BY r.created_at, r.rowid`).all(...ids);
   const emojiIds = [...new Set(rows.map(r => customReaction(r.emoji)).filter(Boolean))];
   const emojis = new Map(emojiIds.length ? db.all(`SELECT * FROM emojis WHERE eid IN (${db.inList(emojiIds)})`, ...emojiIds).map(e => [e.eid, e]) : []);
+  // other servers' emojis kept for the message's server (foreignReaction)
+  const extIds = emojiIds;
+  const ext = new Map();
+  if (extIds.length) {
+    for (const x of db.all(`SELECT m.id AS message_id, re.eid, re.name, re.url, re.animated FROM messages m JOIN channels ch ON ch.id = m.channel_id JOIN reaction_emojis re ON re.community_id = ch.community_id WHERE m.id IN (${db.inList(ids)}) AND re.eid IN (${db.inList(extIds)})`, ...ids, ...extIds)) ext.set(`${x.message_id}|${x.eid}`, x);
+  }
   const seen = new Set();
   for (const r of rows) {
     const key = reactionKey(r.emoji), identity = `${r.message_id}|${key}|${r.principal}`;
@@ -188,7 +196,7 @@ function reactionsFor(ids) {
     if (!out.has(r.message_id)) out.set(r.message_id, []);
     const list = out.get(r.message_id);
     let e = list.find(x => x.emoji === key);
-    if (!e) { e = { emoji: key, ...reactionImage(r.emoji, emojis), count: 0, users: [], user_ids: [] }; list.push(e); }
+    if (!e) { e = { emoji: key, ...reactionImage(r.emoji, emojis, eid => ext.get(`${r.message_id}|${eid}`)), count: 0, users: [], user_ids: [] }; list.push(e); }
     e.count++;
     if (e.users.length < 25) { e.users.push(r.username); e.user_ids.push(r.principal); }
   }
@@ -208,7 +216,7 @@ function reactors(id, me) {
     if (seen.has(key + '|' + x.principal)) continue;
     seen.add(key + '|' + x.principal);
     let e = out.find(y => y.emoji === key);
-    if (!e) { e = { emoji: key, ...reactionImage(x.emoji, emojis), count: 0, users: [] }; out.push(e); }
+    if (!e) { e = { emoji: key, ...reactionImage(x.emoji, emojis, eid => db.get('SELECT re.name, re.url, re.animated FROM reaction_emojis re JOIN channels ch ON ch.community_id = re.community_id JOIN messages m ON m.channel_id = ch.id WHERE m.id = ? AND re.eid = ?', r.id, eid)), count: 0, users: [] }; out.push(e); }
     e.count++;
     if (e.users.length < REACTORS_MAX) e.users.push(nicked(person(x.principal, x.kind, x.username, x.display_name, x.pfp, x.nookara_id), snap, x.uid));
   }
@@ -574,7 +582,22 @@ function deleteMessage(id, me) {
 // ---------- reactions ----------
 const UNI_REACT = /^(\p{Regional_Indicator}{2}|[#*0-9]️?⃣|\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?(?:‍\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?)*)$/u;
 // emoji = a standard emoji, or a custom one as <:name:eid> / eid / name:eid
-function react(id, me, emojiRaw, on) {
+// another server's emoji (or someone's personal emoji) as a reaction: needs Use external emojis in the channel, and the emoji's
+// name + picture from the client ({ name, url, animated }), kept per server the first time it's used here
+const EXT_NAME = /^[\w~]{1,32}$/;
+function foreignUrl(u) {
+  try { const x = new URL(String(u || '')); return x.protocol === 'https:' && !x.username && !x.password && !/^[\d.]+$|^\[/.test(x.hostname) && String(u).length <= 600 ? x.href : null; } catch { return null; }
+}
+function foreignReaction(c, ch, snap, me, eid, extra = {}) {
+  if (!snap.chCan(ch, me.id, P.USE_EXTERNAL_EMOJIS)) throw err('no_external_emojis', 403, { emojis: [eid] });
+  const kept = db.get('SELECT name, animated FROM reaction_emojis WHERE community_id = ? AND eid = ?', c.id, eid);
+  if (kept) return kept;
+  const name = String(extra?.name || '').replace(/^:|:$/g, ''), url = foreignUrl(extra?.url);
+  if (!EXT_NAME.test(name) || !url) throw err('unknown_emoji');
+  db.run('INSERT OR IGNORE INTO reaction_emojis (community_id, eid, name, url, animated, created_at) VALUES (?, ?, ?, ?, ?, ?)', c.id, eid, name, url, extra?.animated ? 1 : 0, Date.now());
+  return { name, animated: extra?.animated ? 1 : 0 };
+}
+function react(id, me, emojiRaw, on, extra = {}) {
   const { r, ch, c, snap } = messageCtx(id, me);
   if (on) { const until = mod().timeoutUntil(c, me.id); if (until) throw err('timed_out', 403, { until }); } // (taking one off is fine)
   if (on && !snap.chCan(ch, me.id, P.ADD_REACTIONS)) throw err('no_reaction_permission', 403);
@@ -583,8 +606,8 @@ function react(id, me, emojiRaw, on) {
   // Also accept the composer's :name: spelling within this community.
   if (!eid && /^:[\w]{1,32}:$/.test(emoji)) eid = db.get('SELECT eid FROM emojis WHERE community_id = ? AND name = ? ORDER BY id LIMIT 1', c.id, emoji.slice(1, -1))?.eid;
   if (eid) {
-    const e = db.get('SELECT * FROM emojis WHERE eid = ?', eid);
-    if (on && (!e || e.community_id !== c.id)) throw err('unknown_emoji');
+    let e = db.get('SELECT * FROM emojis WHERE eid = ?', eid);
+    if (on && (!e || e.community_id !== c.id)) e = foreignReaction(c, ch, snap, me, eid, extra); // (another server's emoji, or a personal one)
     const key = `c:${eid}`;
     const existing = db.all('SELECT emoji FROM reactions WHERE message_id = ? AND user_id = ?', r.id, me.id).filter(x => reactionKey(x.emoji) === key);
     if (on && existing.length) return;
