@@ -1365,6 +1365,22 @@ A server (`kind: 'server'`, never a DM; the homeserver as a whole has none) may 
 
 `POST /servers/:sid/tag/wear` (a member): show this server's tag on my Nookara profile. The homeserver checks the membership and that the account is a Nookara one (`nookara_account_needed`), makes sure Nookara has the tag (§12.14), then asks Nookara to put it on; the answer is Nookara's `{ server_tag }`. `no_tag` (404) / `tag_revoked` (403) when there's nothing to wear. Taking it off is Nookara's: `DELETE NOOKARA/account/server-tag`. Leaving, a kick or a ban takes it off (§12.14).
 
+### 6.12 Stage channels
+
+A **stage** is a voice channel (`type: "voice"`) with `config.stage: true`, set like any channel setting (`PATCH /channels/:cid { config: { stage: true, ... } }`, Manage channel). Its public config also has `stage_music`: the URL of a custom wait-music file, or `null` for the client's own default. Clients play the wait music, looped, to the people in the room while nobody is on the stage.
+
+Everyone who joins is in the **audience**: they hear the speakers but `chat_rtc_publish` refuses them with `not_a_speaker` (403). **Stage moderators** are the people with Manage channel there. In the room (after `chat_rtc_connected`), over the gateway:
+- `{ type: "chat_voice_hand", room, raised }`: the audience raises or lowers a hand.
+- `{ type: "chat_voice_speaker", room, speaker: true }`: go up to the stage yourself. A moderator always may, anyone else only while invited (`not_allowed` otherwise). `speaker: false` steps down; `{ speaker: false, decline: true }` says no to an invite.
+- `{ type: "chat_voice_speaker", room, user, speaker }` (moderators; `user` = the principal or the username): `true` invites someone from the audience (they say yes themselves), `false` moves a speaker back down to the audience.
+- `{ type: "chat_voice_topic", room, topic }` (moderators, up to 120 characters): what the stage is about right now.
+
+Moving someone down closes whatever they were sending: they get `chat_rtc_tracks_closed { room, tracks, reason: "audience" }` (the same happens when a voice channel becomes a stage while people in it are talking). People bridged in from another platform count as speakers.
+
+`chat_voice_state` for a stage carries `speaker`, `hand` (ms when it went up, or `null`) and `invited` on each user, and `stage: { topic, started, speakers, hands }` (`started` = ms when the first speaker went up, `null` while nobody is on). `GET /servers/:sid` has the same `stage` object per stage channel in `stages: { <cid>: ... }`. All of it lives in memory and resets when the room empties.
+
+Custom wait music (moderators): `POST /channels/:cid/stage-music` multipart with one `file` (mp3, wav, ogg, flac or m4a, checked by its bytes; up to 15 MB) -> `{ stage_music: url }`; `DELETE /channels/:cid/stage-music` goes back to the default -> `{ stage_music: null }`. Both send `chat_channels_update`.
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.

@@ -52,6 +52,15 @@ function register(app) {
   app.patch(v1('/servers/:sid/sounds/:id'), req => soundboard.update(req.params.sid, req.user, req.params.id, req.body));
   app.delete(v1('/servers/:sid/sounds/:id'), req => { soundboard.remove(req.params.sid, req.user, req.params.id); });
 
+  // ---- stage channels: custom wait music (PROTOCOL §6.12) ----
+  app.post(v1('/channels/:cid/stage-music'), async req => {
+    const stage = require('../stage');
+    C.findChannel(req.params.cid, req.user);
+    const { buffer, filename } = await uploads.readMultipart(req, { maxBytes: stage.MAX_BYTES });
+    return stage.setMusic(req.params.cid, req.user, { buffer, filename });
+  });
+  app.delete(v1('/channels/:cid/stage-music'), req => require('../stage').clearMusic(req.params.cid, req.user));
+
   // ---- link previews: the instance fetches the page, never the browser (needs a session) ----
   app.get(v1('/unfurl'), async req => {
     if (!unfurlLimit.hit(req.user.id)) throw err('rate_limited', 429);

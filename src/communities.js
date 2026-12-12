@@ -215,7 +215,7 @@ function serverView(c, snap, me) {
 const FORUMS = () => require('./forums');
 function publicConfig(ch, snap) {
   const cfg = cfgOf(ch);
-  if (ch.type === 'voice') return { allow_call_in: !!cfg.allow_call_in, user_limit: Number(cfg.user_limit) || 0 };
+  if (ch.type === 'voice') return { allow_call_in: !!cfg.allow_call_in, user_limit: Number(cfg.user_limit) || 0, ...(cfg.stage ? { stage: true, stage_music: require('./stage').musicUrl(cfg) } : {}) };
   if (ch.type === 'link') return { url: cfg.url || '' };
   if (ch.type === 'roles') return { items: (cfg.items || []).filter(i => snap.roles.some(r => r.rid === i.rid)), categories: cfg.categories || [] };
   if (ch.type === 'forum') return { tags: FORUMS().tagsOf(ch) };
@@ -334,6 +334,7 @@ function serverDetail(sid, me) {
     categories: categoriesOf(c),
     roles: snap.roles.map(roleView),
     voice: require('./voice').stateOf(list), // (who is in the voice channels you can see, never the hidden ones)
+    stages: Object.fromEntries(list.filter(ch => ch.type === 'voice' && cfgOf(ch).stage).map(ch => [ch.cid, require('./voice').stageView(`bf_${ch.cid}`)])), // (topic + when it started, PROTOCOL §6.12)
     channels: list.map(ch => ({
       ...viewFor(snap, ch, me.id), ...FORUMS().mine(snap, ch, me, posts), unread: Number(ch.last_message_id) > (read.get(ch.id) ?? Number(ch.last_message_id)),
       last_read_id: String(read.get(ch.id) ?? ch.last_message_id ?? 0), mentions: pings.get(ch.id) || 0, unread_count: counts.get(ch.id) || 0, can_post: snap.canPost(ch, me.id),
@@ -797,7 +798,10 @@ function cleanConfig(type, raw, snap, me, current = null) {
   }
   if (type === 'forum') return { tags: FORUMS().cleanTags(raw.tags) };
   if (type === 'dynamic') return require('./plugins/plugins').cleanChannelConfig(raw, snap, me, current); // which plugin draws it
-  if (type === 'voice') return { allow_call_in: !!raw.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(raw.user_limit) || 0), 0), 99) };
+  if (type === 'voice') { // + stage: a stage channel (PROTOCOL §6.12); its wait music is uploaded on its own route and kept here
+    const old = current && current.type === 'voice' ? cfgOf(current) : {};
+    return { allow_call_in: !!raw.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(raw.user_limit) || 0), 0), 99), ...(raw.stage ? { stage: true, ...(old.stage_music ? { stage_music: old.stage_music } : {}) } : {}) };
+  }
   if (type === 'link') {
     const url = String(raw.url || '').trim().slice(0, 500);
     if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(url)) throw err('bad_link');

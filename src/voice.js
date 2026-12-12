@@ -94,7 +94,25 @@ function voiceChannelOf(room) {
   const ch = m && db.get("SELECT * FROM channels WHERE cid = ? AND type = 'voice'", m[1]);
   return ch || null;
 }
-const voiceUsers = room => [...(voiceIn.get(room) || new Map()).values()].map(v => ({ id: v.id, username: v.username, ...extOf(v), muted: v.muted, deafened: v.deafened, camera: !!v.camera, streaming: !!v.streaming, since: v.since }));
+const voiceUsers = room => {
+  const st = stageOf(room);
+  return [...(voiceIn.get(room) || new Map()).values()].map(v => ({ id: v.id, username: v.username, ...extOf(v), muted: v.muted, deafened: v.deafened, camera: !!v.camera, streaming: !!v.streaming, since: v.since,
+    ...(st ? { speaker: v.platform ? true : st.speakers.has(v.key), hand: st.hands.get(v.key) || null, invited: st.invited.has(v.key) } : {}) }));
+};
+// ---- stage channels (a voice channel with config.stage, PROTOCOL §6.12) ----
+// Only speakers may send their microphone / camera / screen; everyone else is the audience. The audience raises a hand, a stage
+// moderator (Manage channel there) invites them up or moves a speaker back down. Kept in memory: it ends when the room empties.
+const stages = new Map(); // room -> { topic, started, speakers: Set(userId), hands: Map(userId -> ms), invited: Set(userId) }
+const isStageCh = ch => !!(ch && ch.type === 'voice' && C.cfgOf(ch).stage);
+function stageOf(room) {
+  if (!isStageCh(voiceChannelOf(room))) { stages.delete(room); return null; }
+  if (!stages.has(room) && voiceIn.has(room)) stages.set(room, { topic: '', started: null, speakers: new Set(), hands: new Map(), invited: new Set() });
+  return stages.get(room) || EMPTY_STAGE; // (nobody there: an empty stage, never stored)
+}
+const EMPTY_STAGE = { topic: '', started: null, speakers: new Set(), hands: new Map(), invited: new Set() };
+const stageView = room => { const st = stageOf(room); return st ? { topic: st.topic, started: st.started, speakers: st.speakers.size, hands: st.hands.size } : undefined; };
+const stageMod = (ch, userId) => { const snap = C.snapById(ch.community_id); return !!(snap && userId && snap.chCan(ch, userId, P.MANAGE_CHANNELS)); };
+const mayPublish = (room, p) => { if (p.virtual || !p.userId) return true; const st = stageOf(room); return !st || st.speakers.has(p.userId); };
 const stateOf = channels => Object.fromEntries(channels.filter(c => c.type === 'voice').map(c => [c.cid, voiceUsers(`bf_${c.cid}`)]));
 const roomWatchers = new Set(); // fn(room): the bridge follows who is in a room
 function voiceChanged(room) {
@@ -102,10 +120,35 @@ function voiceChanged(room) {
   const ch = voiceChannelOf(room);
   if (!ch) return;
   const c = db.get('SELECT * FROM communities WHERE id = ?', ch.community_id);
-  gw().emit(c.id, { type: 'chat_voice_state', server: c.sid, channel: ch.cid, users: voiceUsers(room) });
+  gw().emit(c.id, { type: 'chat_voice_state', server: c.sid, channel: ch.cid, users: voiceUsers(room), ...(isStageCh(ch) ? { stage: stageView(room) } : {}) });
 }
-const voiceJoined = (p, room) => { if (!voiceIn.has(room)) voiceIn.set(room, new Map()); voiceIn.get(room).set(p.userId, { id: p.principal, username: p.username, muted: false, deafened: false, ...videoOf(room, p.userId), since: Date.now() }); voiceChanged(room); };
-const voiceLeft = (p, room) => { const m = voiceIn.get(room), v = m?.get(p.userId); if (!m?.delete(p.userId)) return; require('./voice-meter').left(v, room); if (!m.size) voiceIn.delete(room); voiceChanged(room); };
+const voiceJoined = (p, room) => { if (!voiceIn.has(room)) voiceIn.set(room, new Map()); voiceIn.get(room).set(p.userId, { key: p.userId, id: p.principal, username: p.username, muted: false, deafened: false, ...videoOf(room, p.userId), since: Date.now() }); voiceChanged(room); };
+const voiceLeft = (p, room) => {
+  const m = voiceIn.get(room), v = m?.get(p.userId); if (!m?.delete(p.userId)) return; require('./voice-meter').left(v, room);
+  const st = stages.get(room);
+  if (st) { st.speakers.delete(p.userId); st.hands.delete(p.userId); st.invited.delete(p.userId); if (!st.speakers.size) st.started = null; }
+  if (!m.size) { voiceIn.delete(room); stages.delete(room); }
+  voiceChanged(room);
+};
+// someone goes up to the stage or back down to the audience
+async function setSpeaker(room, userId, on) {
+  const st = stageOf(room);
+  if (!st || st === EMPTY_STAGE) return;
+  st.invited.delete(userId); st.hands.delete(userId);
+  if (on) { st.speakers.add(userId); if (!st.started) st.started = Date.now(); }
+  else {
+    st.speakers.delete(userId); if (!st.speakers.size) st.started = null;
+    for (const p of rtcRooms.get(room)?.values() || []) { // down in the audience: whatever they were sending stops
+      if (p.userId !== userId || p.virtual || !p.tracks?.length) continue;
+      const off = p.tracks;
+      try { await backendOf(p).closeTracks(p.publish, off.map(t => t.mid)); } catch (e) { console.error('[voice] stage close tracks', e.message); }
+      p.tracks = [];
+      gw().send(p.sock, { type: 'chat_rtc_tracks_closed', room, tracks: off.map(t => t.trackName), reason: 'audience' });
+      if (p.connected) rtcBroadcast(room);
+    }
+  }
+  voiceChanged(room);
+}
 
 // may this person join this room? (null = yes, otherwise why not)
 function voiceDenied(me, room) {
@@ -161,11 +204,11 @@ async function recheck(communityId) {
     for (const p of [...people.values()]) {
       if (p.virtual || !p.userId) continue;
       if (!snap.chCan(ch, p.userId, P.CONNECT)) { gw().send(p.sock, { type: 'chat_rtc_left', room, reason: 'not_allowed' }); drop(p); continue; }
-      const bits = TRACK_BIT(), off = (p.tracks || []).filter(t => bits[t.trackName] && !snap.chCan(ch, p.userId, bits[t.trackName]));
+      const bits = TRACK_BIT(), audience = !mayPublish(room, p), off = (p.tracks || []).filter(t => audience || (bits[t.trackName] && !snap.chCan(ch, p.userId, bits[t.trackName])));
       if (!off.length) continue;
       try { await backendOf(p).closeTracks(p.publish, off.map(t => t.mid)); } catch (e) { console.error('[voice] close tracks', e.message); }
       p.tracks = p.tracks.filter(t => !off.includes(t));
-      gw().send(p.sock, { type: 'chat_rtc_tracks_closed', room, tracks: off.map(t => t.trackName), reason: 'not_allowed' });
+      gw().send(p.sock, { type: 'chat_rtc_tracks_closed', room, tracks: off.map(t => t.trackName), reason: audience ? 'audience' : 'not_allowed' });
       if (p.connected) rtcBroadcast(room);
     }
   }
@@ -278,7 +321,8 @@ async function handle(sock, me, msg, reply) {
       { const ch = voiceChannelOf(p.room), snap = ch && C.snapById(ch.community_id);
         const need = { audio: P.SPEAK, camera: P.VIDEO, screen: P.STREAM, screen_audio: P.STREAM };
         const no = snap && me.id ? tracks.filter(t => !snap.chCan(ch, me.id, need[t.trackName])).map(t => t.trackName) : []; // (a bridged voice link has no account here: its own platform decided)
-        if (no.length) throw err('no_voice_permission', 403, { tracks: no }); }
+        if (no.length) throw err('no_voice_permission', 403, { tracks: no });
+        if (!mayPublish(p.room, p)) throw err('not_a_speaker', 403); } // (a stage: only the people on it)
       const out = await backendOf(p).publish(p.publish, msg.sessionDescription, tracks);
       // a 200 can still hold an error for one allocation: only advertise tracks Cloudflare accepted
       const accepted = allocated(tracks, out.tracks);
@@ -360,6 +404,40 @@ async function handle(sock, me, msg, reply) {
       if (v) { v.muted = !!msg.muted; v.deafened = !!msg.deafened; voiceChanged(p.room); }
       return true;
     }
+    // ---- stage channels (PROTOCOL §6.12) ----
+    case 'chat_voice_hand': { // the audience raises / lowers a hand
+      const p = rtcBySocket.get(sock), st = p?.connected && stageOf(p.room);
+      if (!st) throw err('not_in_stage', 400);
+      if (msg.raised && !st.speakers.has(p.userId)) { if (!st.hands.has(p.userId)) st.hands.set(p.userId, Date.now()); } else st.hands.delete(p.userId);
+      voiceChanged(p.room);
+      return true;
+    }
+    case 'chat_voice_speaker': { // { room, user?, speaker }: yourself (step down, or go up when invited / a moderator), or someone else (moderators)
+      const p = rtcBySocket.get(sock), st = p?.connected && stageOf(p.room);
+      if (!st) throw err('not_in_stage', 400);
+      const ch = voiceChannelOf(p.room), mod = stageMod(ch, me.id), on = !!msg.speaker;
+      const target = msg.user == null || msg.user === me.principal || msg.user === me.username ? me.id
+        : [...(voiceIn.get(p.room)?.values() || [])].find(v => !v.platform && (v.id === msg.user || v.username === msg.user))?.key;
+      if (target == null) throw err('not_in_stage', 404);
+      if (target === me.id) {
+        if (on && !mod && !st.invited.has(me.id)) throw err('not_allowed', 403);
+        if (!on && msg.decline) { st.invited.delete(me.id); voiceChanged(p.room); return true; } // (said no to an invite)
+        await setSpeaker(p.room, me.id, on);
+      } else {
+        if (!mod) throw err('not_allowed', 403);
+        if (on) { if (!st.speakers.has(target)) { st.invited.add(target); st.hands.delete(target); voiceChanged(p.room); } } // (an invite: they say yes themselves)
+        else await setSpeaker(p.room, target, false);
+      }
+      return true;
+    }
+    case 'chat_voice_topic': { // moderators: what the stage is about right now
+      const p = rtcBySocket.get(sock), st = p?.connected && stageOf(p.room);
+      if (!st) throw err('not_in_stage', 400);
+      if (!stageMod(voiceChannelOf(p.room), me.id)) throw err('not_allowed', 403);
+      st.topic = clean(msg.topic, 120) || '';
+      voiceChanged(p.room);
+      return true;
+    }
     default: return false;
   }
 }
@@ -405,4 +483,4 @@ const watchRooms = fn => { roomWatchers.add(fn); return () => roomWatchers.delet
 const roomOf = sock => rtcBySocket.get(sock)?.room || null;
 const socketsIn = room => [...(rtcRooms.get(room)?.keys() || [])];
 
-module.exports = { recheck, mediaByMid, handle, leave, park, endCalls, _setResumeGraceMs: ms => { RESUME_GRACE_MS = ms; }, removeMember, stateOf, configured, available, backendName, setFetch, voiceDenied, rtcRooms, voiceIn, roomOf, socketsIn, voiceChannelOf, virtualJoin, setVirtualPresence, realPeopleIn, watchRooms };
+module.exports = { stageView, setSpeaker, recheck, mediaByMid, handle, leave, park, endCalls, _setResumeGraceMs: ms => { RESUME_GRACE_MS = ms; }, removeMember, stateOf, configured, available, backendName, setFetch, voiceDenied, rtcRooms, voiceIn, roomOf, socketsIn, voiceChannelOf, virtualJoin, setVirtualPresence, realPeopleIn, watchRooms };
