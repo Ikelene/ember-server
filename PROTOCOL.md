@@ -1367,7 +1367,7 @@ A server (`kind: 'server'`, never a DM; the homeserver as a whole has none) may 
 
 ### 6.12 Stage channels
 
-A **stage** is a voice channel (`type: "voice"`) with `config.stage: true`, set like any channel setting (`PATCH /channels/:cid { config: { stage: true, ... } }`, Manage channel). Its public config also has `stage_music`: the URL of a custom wait-music file, or `null` for the client's own default. Clients play the wait music, looped, to the people in the room while nobody is on the stage.
+Instances that have them say `features.stage_channels: true` in `/.well-known/ember`. A **stage** is a voice channel (`type: "voice"`) with `config.stage: true`, set like any channel setting (`PATCH /channels/:cid { config: { stage: true, ... } }`, Manage channel). Its public config also has `stage_music`: the URL of a custom wait-music file, or `null` for the client's own default. Clients play the wait music, looped, to the people in the room while nobody is on the stage.
 
 Everyone who joins is in the **audience**: they hear the speakers but `chat_rtc_publish` refuses them with `not_a_speaker` (403). **Stage moderators** are the people with Manage channel there. In the room (after `chat_rtc_connected`), over the gateway:
 - `{ type: "chat_voice_hand", room, raised }`: the audience raises or lowers a hand.
