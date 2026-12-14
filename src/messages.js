@@ -122,6 +122,18 @@ function appView(raw, snap) {
   if (!app?.ui || !raw.includes('"source"') || !U().hasSources(app.ui)) return app;
   return { ...app, ui: U().fillSources(app.ui, require('./plugins/sources').provider(snap, null)) };
 }
+// an attachment of ours that will be deleted: when (uploads.expires_at, so a time that moved - makeRoom - is the one shown). Not stored
+// in the message: it is read each time a message goes out (PROTOCOL: message attachments)
+function withExpiry(list) {
+  if (!list.length) return list;
+  const base = `${normalizeOrigin(config.publicUrl())}/uploads/`;
+  return list.map(a => {
+    if (!a || a.expired || typeof a.url !== 'string' || !a.url.startsWith(base)) return a;
+    let rel; try { rel = decodeURIComponent(a.url.slice(base.length)); } catch { return a; }
+    const at = db.get('SELECT expires_at FROM uploads WHERE path = ?', rel)?.expires_at;
+    return at ? { ...a, expires_at: Number(at) } : a;
+  });
+}
 function messageView(r, snap) {
   const c = snap.c;
   const author = r.system ? null
@@ -136,7 +148,7 @@ function messageView(r, snap) {
   return {
     id: String(r.id), channel: snap.channel(r.channel_id)?.cid, server: c.sid, author,
     ...identityView(r.subject_user_id, r.subject_parts, r.subject_username, r.subject_principal, r.body),
-    attachments: json(r.attachments, []), system: !!r.system, sys_kind: r.sys_kind || undefined, pinned: !!r.pinned_at, embeds: json(r.embeds, undefined),
+    attachments: withExpiry(json(r.attachments, [])), system: !!r.system, sys_kind: r.sys_kind || undefined, pinned: !!r.pinned_at, embeds: json(r.embeds, undefined),
     reply_to: r.reply_to == null ? null : String(r.reply_to),
     alias: aliasView(r.alias_name, r.alias_avatar, { snap, userId: r.user_id, kind: r.u_kind, channelId: r.channel_id }),
     reply: r.r_id ? { id: String(r.r_id), author: replyAuthor, alias: aliasView(r.r_alias_name, r.r_alias_avatar, { snap, userId: r.r_user_id, kind: r.r_kind, channelId: r.channel_id }), ...rep, body: rep.body.slice(0, 200) } : null,

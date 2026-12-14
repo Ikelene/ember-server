@@ -280,7 +280,10 @@ test('uploads: per minute, files each member keeps, allowed types, expiry, stora
   const e2 = (await up(bob, PNG, 'pixel.png', { expires_in_days: '1' })).body;
   assert.ok(e2.expires_at <= Date.now() + 86400000);
   const msg = (await bob.a.post(`/api/v1/channels/${cid}/messages`, { message: '', attachments: [e2] })).body.message;
+  assert.equal(msg.attachments[0].expires_at, e2.expires_at); // (when it goes: read from the upload, not stored in the message)
   const rel = e2.url.split('/uploads/')[1];
+  assert.equal((await bob.a.get(`/api/v1/channels/${cid}/messages?limit=5`)).body.messages.find(x => x.id === msg.id).attachments[0].expires_at, e2.expires_at);
+  assert.ok(!JSON.parse(db.get('SELECT attachments FROM messages WHERE id = ?', Number(msg.id)).attachments)[0].expires_at);
   db.run('UPDATE uploads SET expires_at = ? WHERE path = ?', Date.now() - 1, rel);
   uploads.sweepExpired();
   assert.ok(!db.get('SELECT 1 FROM uploads WHERE path = ?', rel));

@@ -1580,7 +1580,7 @@ Response:
 { "url": "INSTANCE/uploads/<yyyy>/<mm>/<random>.<ext>", "name": "…", "size": 123, "mime": "image/png", "type": "image|gif|video|audio|file", "sha256": "<hex>", "width"?: n, "height"?: n }
 ```
 
-- Message attachments are `{ url, type, name, size, width?, height?, sha256 }`, with at most 10.
+- Message attachments are `{ url, type, name, size, width?, height?, sha256 }`, with at most 10. An upload of this homeserver that will be deleted (the server's `upload_expiry_days`, or the shorter time its sender picked; files of accounts on a `never_expire_plans` plan are kept) also has `expires_at` (ms), read from the upload when the message is sent out, so it is never stored in the message or signed. One already deleted has `expired: true` instead.
 - The instance accepts only URLs that are its own `/uploads/…` or Klipy GIF URLs.
 - `sha256` is the hash of the **stored** bytes, which is what the client hashes when it signs. With the homeserver's image or video compression on (§5 `uploads`, §11.2) the stored file is not the one that was sent: `name`, `size`, `mime`, `sha256`, `width` and `height` all describe what is stored, and a client must use them as answered.
 - The instance doesn't re-encode images in v1 because it has no native dependency. It strips JPEG EXIF via a byte-level APP1 drop and checks the type against the file's magic bytes.
