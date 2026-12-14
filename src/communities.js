@@ -532,7 +532,8 @@ function memberChanged(c, userId, what) {
   const u = auth.userById(userId);
   const snap = snapOf(c);
   gateway.emit(c.id, { type: 'chat_member_update', server: c.sid, user_id: u?.principal || String(userId), username: u?.username, member: u ? memberView(snap, u) : null, change: what, member_count: memberCount(c.id) });
-  if (what === 'joined' || what === 'left') { try { welcomeMessage(c, userId, what); } catch (e) { console.error('[communities] welcome', e.message); } }
+  // (removed by a moderator - kicked / banned, bots too - gets the same leave notice as leaving)
+  if (['joined', 'left', 'kicked', 'banned'].includes(what)) { try { welcomeMessage(c, userId, what === 'joined' ? 'joined' : 'left'); } catch (e) { console.error('[communities] welcome', e.message); } }
 }
 // join / leave notices in every text channel with config.welcome.enabled (PROTOCOL §6.1)
 function welcomeMessage(c, userId, what) {

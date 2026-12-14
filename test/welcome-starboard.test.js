@@ -101,6 +101,15 @@ test('the welcome setting: a toggle on a text channel, templates, limits, old cl
   assert.equal((await texts(w.cid)).length, 3);
   // the general channel never said anything
   assert.deepEqual(await texts(general), []);
+  // removed by a moderator (kicked or banned) says goodbye the same way as leaving
+  await alice.a.patch(`/api/v1/channels/${w.cid}`, { config: { welcome: { enabled: true, join_message: 'Hi {user}', leave_message: 'Bye {user}' } } });
+  for (const [name, q] of [['kim', ''], ['bea', '?ban=1']]) {
+    const p = await reg(name);
+    await p.a.post(S('/join'));
+    assert.equal((await alice.a.del(S(`/members/${p.user.id}${q}`))).status, 200);
+    assert.deepEqual((await texts(w.cid)).slice(-2), [`Hi @${name}`, `Bye @${name}`]);
+  }
+  await alice.a.patch(`/api/v1/channels/${w.cid}`, { config: { welcome: { enabled: false } } });
   // an old client still asking for type "welcome" gets a text channel with the setting on
   const old = (await alice.a.post(S('/channels'), { name: 'old-welcome', type: 'welcome', config: { allow_chat: false, join: ['Hey {user}'], leave: [] } })).body.channel;
   assert.equal(old.type, 'text'); assert.equal(old.locked, true); assert.equal(old.icon, 'door-open');
