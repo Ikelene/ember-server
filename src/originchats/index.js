@@ -60,9 +60,10 @@ function setStatus(conn, status) {
   statuses.set(Number(conn.me.id), status);
   for (const x of all) if (x.me && Number(x.me.id) === Number(conn.me.id)) x.hide(status.status === 'invisible');
   gateway().peopleChanged(conn.me.id);
-  const username = M.nameOf(conn.me), off = status.status === 'invisible' && !gateway().present(conn.me.id);
+  const off = status.status === 'invisible' && !gateway().present(conn.me.id);
   if (status.status === 'invisible' && !off) return; // (they are here with Ember too)
-  for (const x of conns.get(conn.cid) || []) if (x !== conn) x.say(off ? { cmd: 'user_disconnect', username } : { cmd: 'user_status', username, status });
+  const s = off && spaceOf(conn.cid), gone = s && s.user(conn.me, () => ({ status: 'offline', text: '' }));
+  for (const x of conns.get(conn.cid) || []) if (x !== conn) x.say(off ? { cmd: 'user_disconnect', val: gone } : { cmd: 'status_get', val: { user: M.refOf(conn.me), status } });
 }
 // a server as it is right now, made once for everyone an event goes to
 let spaces = null;

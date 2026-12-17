@@ -66,13 +66,13 @@ function valuesIn(e, args, x, s) {
   return values;
 }
 
-// slash_call: { channel, command, username?: the bot that registered it, args } -> the interaction, which the bot then answers
+// slash_use (or slash_call): { channel, command, username?: the bot that registered it, args } -> the interaction, which the bot then answers
 async function call(x, p, s) {
   const ch = x.channel(p, s), want = str(p.command).trim(), by = str(p.username).toLowerCase();
   const e = usable(s, x.me, ch).find(e => e.out.name === want && (!by || e.out.registeredBy.toLowerCase() === by));
   if (!e) throw err('unknown_command', 404);
   const r = await I().invoke(x.me, s.c.sid, { type: 2, channel: ch.cid, command: e.id, path: e.path, values: valuesIn(e, p.args, x, s) });
-  return { id: String(r.id), val: true };
+  return { val: String(r.id) }; // (the call's id: the bot answers it with a message_new)
 }
 
 module.exports = { list, call, usable, _test: { entries, optionOut } };

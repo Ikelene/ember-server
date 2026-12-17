@@ -68,7 +68,7 @@ async function connect(address = `${host}/oc/${cove.slug}`, opts = {}) {
   c.key = c.hello.validator_key;
   return c;
 }
-const join = async (id, more, address) => { const c = await connect(address), r = await c.auth(id, more); assert.equal(r.cmd, 'ready', JSON.stringify(r)); c.ready = r; return c; };
+const join = async (id, more, address) => { const c = await connect(address), r = await c.auth(id, more); assert.equal(r.cmd, 'ready', JSON.stringify(r)); c.ready = r.val; return c; };
 const gone = c => { c.ws.close(); return c.closed; };
 const settle = ms => new Promise(r => setTimeout(r, ms));
 const fails = p => p.then(() => null, e => e.message);
@@ -117,60 +117,59 @@ test('signing in: the key is for this address and this connection only', async (
   assert.equal(r.cmd, 'ready', JSON.stringify(r));
   const first = a.got.slice(n).map(p => p.cmd).filter(c => c !== 'auth_error');
   assert.deepEqual(first.slice(0, 2), ['auth_success', 'ready']); // (in this order, or their app never asks for the roles)
-  assert.equal(r.user.username, 'Mist'); assert.equal(r.user.id, MIST); assert.deepEqual(r.user.roles, ['user']);
-  assert.ok(r.channels.some(c => c.name === general.name && c.permissions.send.includes('user')));
-  assert.equal(typeof r.unreads[general.name].total_messages, 'number');
+  assert.equal(r.val.user.username, 'Mist'); assert.equal(r.val.user.id, MIST); assert.deepEqual(r.val.user.roles, ['user']);
+  assert.ok(r.val.channels.some(c => c.name === general.name && c.permissions.send.includes('user')));
+  assert.equal(typeof r.val.unreads[general.name].total_messages, 'number');
   const list = (await owner.get(api1('/members'))).body.members;
   assert.ok(list.some(m => m.handle === 'mist@rotur.dev' || m.username === 'mist@rotur.dev'), JSON.stringify(list.map(m => m.username)));
   // the session brings them back without Rotur, and a made-up one doesn't
   await gone(a);
   b.send({ cmd: 'auth', session: 'x'.repeat(43) });
-  assert.equal((await b.wait('auth_error')).reason, 'session_expired');
+  assert.equal((await b.wait('auth_error')).val.reason, 'session_expired');
   const at = b.got.length;
-  b.send({ cmd: 'auth', session: r.session_token });
-  assert.equal((await b.wait('ready', at)).user.username, 'Mist');
+  b.send({ cmd: 'auth', session: r.val.session_token });
+  assert.equal((await b.wait('ready', at)).val.user.username, 'Mist');
   await gone(b);
 });
 
 test('messages both ways: the answer is the event, and ids, names and replies make sense to both', async () => {
   const mist = await join(MIST), jake = await join(JAKE);
   const sent = await mist.ask({ cmd: 'message_new', channel: general.name, content: `hi <@1~${config.domain()}> and <@${JAKE}>`, request_id: 'r1' });
-  assert.equal(sent.cmd, 'message_new'); assert.equal(sent.message.user, 'Mist'); assert.equal(sent.message.author_id, MIST);
-  const seen = await jake.wait(p => p.cmd === 'message_new' && p.message.id === sent.message.id);
-  assert.equal(seen.listener, undefined); assert.equal(seen.message.pings.you, true); assert.equal(sent.message.pings.you, false);
-  const f = await ember.waitFor(m => m.type === 'chat_message' && m.message.id === sent.message.id);
+  assert.equal(sent.cmd, 'message_new'); assert.equal(sent.val.user, 'Mist'); assert.equal(sent.val.author_id, MIST);
+  const seen = await jake.wait(p => p.cmd === 'message_new' && p.val.id === sent.val.id);
+  assert.equal(seen.listener, undefined); assert.equal(seen.val.pings.you, true); assert.equal(sent.val.pings.you, false);
+  const f = await ember.waitFor(m => m.type === 'chat_message' && m.message.id === sent.val.id);
   assert.equal(f.message.body, `hi <@l:1> and <@${JAKE}@rotur.dev>`);
   // sent again because the answer was late: the same message, not a second one
   const again = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'hi again', request_id: 'r1' });
-  assert.equal(again.message.id, sent.message.id);
+  assert.equal(again.val.id, sent.val.id);
   // from Ember, a reply
-  const back = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'hello there', reply_to: sent.message.id })).body.message;
-  const got = await mist.wait(p => p.cmd === 'message_new' && p.message.id === back.id);
-  assert.equal(got.message.user, `olive~${config.domain()}`); assert.equal(got.message.reply_to.id, sent.message.id); assert.equal(got.message.pings.you, true);
-  assert.equal(got.message.reply_to.preview, sent.message.content.slice(0, 40));
+  const back = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'hello there', reply_to: sent.val.id })).body.message;
+  const got = await mist.wait(p => p.cmd === 'message_new' && p.val.id === back.id);
+  assert.equal(got.val.user, `olive~${config.domain()}`); assert.equal(got.val.reply_to.id, sent.val.id); assert.equal(got.val.pings.you, true);
+  assert.equal(got.val.reply_to.preview, sent.val.content.slice(0, 40));
   // and from their app, a reply to that: they ask for message_replies first, or their app won't reply
-  const caps = (await mist.ask({ cmd: 'capabilities' })).val;
-  assert.ok(caps.includes('message_replies'));
+  assert.ok(mist.hello.capabilities.includes('message_replies'));
   const answer = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'hi back', reply_to: back.id, request_id: 'r2' });
-  assert.equal(answer.message.reply_to.id, back.id);
-  assert.equal((await ember.waitFor(m => m.type === 'chat_message' && m.message.id === answer.message.id)).message.reply_to, back.id);
+  assert.equal(answer.val.reply_to.id, back.id);
+  assert.equal((await ember.waitFor(m => m.type === 'chat_message' && m.message.id === answer.val.id)).message.reply_to, back.id);
   const replies = await mist.ask({ cmd: 'message_replies', channel: general.name, id: back.id });
-  assert.equal(replies.channel, general.name); assert.deepEqual(replies.val.map(m => m.id), [answer.message.id]);
+  assert.equal(replies.channel, general.name); assert.deepEqual(replies.val.map(m => m.id), [answer.val.id]);
   // reactions, edits, pins, deletes
-  const re = await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.message.id, emoji: '🔥' });
-  assert.equal(re.cmd, 'reaction_add'); assert.equal(re.from, 'jake');
-  assert.equal((await mist.wait('reaction_add')).total, 1);
-  assert.equal((await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.message.id, emoji: '🔥' })).from, 'jake'); // (nothing changed: still an answer)
-  const ed = await mist.ask({ cmd: 'message_edit', channel: general.name, id: sent.message.id, content: 'edited' });
-  assert.equal(ed.cmd, 'message_edit'); assert.equal(ed.message.edited, true); assert.equal(ed.message.content, 'edited'); assert.equal(ed.message.reactions, undefined);
-  assert.equal((await jake.ask({ cmd: 'message_edit', channel: general.name, id: sent.message.id, content: 'not mine' })).val, "You don't have permission to do that.");
-  await owner.put(`/api/v1/messages/${sent.message.id}/pin`);
-  assert.equal((await mist.wait('message_pin')).pinned, true);
-  assert.deepEqual((await mist.ask({ cmd: 'messages_pinned', channel: general.name })).messages.map(m => m.id), [sent.message.id]);
+  const re = await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.val.id, emoji: '🔥' });
+  assert.equal(re.cmd, 'reaction_add'); assert.equal(re.val.user.username, 'jake');
+  assert.equal((await mist.wait('reaction_new')).val.total, 1); // (their app said nothing about names: the current one)
+  assert.equal((await jake.ask({ cmd: 'reaction_add', channel: general.name, id: sent.val.id, emoji: '🔥' })).val.user.username, 'jake'); // (nothing changed: still an answer)
+  const ed = await mist.ask({ cmd: 'message_edit', channel: general.name, id: sent.val.id, content: 'edited' });
+  assert.equal(ed.cmd, 'message_edit'); assert.equal(ed.val.edited, true); assert.equal(ed.val.content, 'edited'); assert.equal(ed.val.reactions, undefined);
+  assert.equal((await jake.ask({ cmd: 'message_edit', channel: general.name, id: sent.val.id, content: 'not mine' })).val, "You don't have permission to do that.");
+  await owner.put(`/api/v1/messages/${sent.val.id}/pin`);
+  assert.equal((await mist.wait(p => p.cmd === 'message_edit' && p.val.content === undefined)).val.pinned, true);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_pinned', channel: general.name })).val.map(m => m.id), [sent.val.id]);
   assert.match((await mist.ask({ cmd: 'message_pin', channel: general.name, id: back.id })).val, /permission/);
   const extra = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'away with it' });
-  assert.equal((await mist.ask({ cmd: 'message_delete', channel: general.name, id: extra.message.id })).cmd, 'message_delete');
-  assert.ok(await jake.wait(p => p.cmd === 'message_delete' && p.id === extra.message.id));
+  assert.equal((await mist.ask({ cmd: 'message_delete', channel: general.name, id: extra.val.id })).cmd, 'message_delete');
+  assert.ok(await jake.wait(p => p.cmd === 'message_delete' && p.val === extra.val.id));
   await gone(mist); await gone(jake);
 });
 
@@ -178,24 +177,24 @@ test('reading: history both ways from a message, one message, search, pings, unr
   const mist = await join(MIST), ids = [];
   for (let i = 0; i < 6; i++) ids.push((await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: `line ${i}` })).body.message.id);
   const h = await mist.ask({ cmd: 'messages_get', channel: general.name, start: 0, limit: 3 });
-  assert.deepEqual(h.val.map(m => m.content), ['line 3', 'line 4', 'line 5']); assert.equal(h.at_end, true); assert.equal(h.at_start, false);
-  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: ids[3], limit: 2 })).val.map(m => m.content), ['line 1', 'line 2']);
-  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: 3, limit: 2 })).val.map(m => m.content), ['line 1', 'line 2']);
+  assert.deepEqual(h.val.messages.map(m => m.content), ['line 3', 'line 4', 'line 5']); assert.equal(h.val.at_end, true); assert.equal(h.val.at_start, false);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: ids[3], limit: 2 })).val.messages.map(m => m.content), ['line 1', 'line 2']);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, start: 3, limit: 2 })).val.messages.map(m => m.content), ['line 1', 'line 2']);
   const around = await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds: { above: 1, below: 1 } });
-  assert.deepEqual(around.messages.map(m => m.content), ['line 1', 'line 2', 'line 3']);
-  const part = async bounds => (await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds })).messages.map(m => m.content);
+  assert.deepEqual(around.val.messages.map(m => m.content), ['line 1', 'line 2', 'line 3']);
+  const part = async bounds => (await mist.ask({ cmd: 'messages_around', channel: general.name, around: ids[2], bounds })).val.messages.map(m => m.content);
   assert.deepEqual(await part({ above: 2, below: 0 }), ['line 2', 'line 3', 'line 4']); // (above = newer)
   assert.deepEqual(await part({ above: 0, below: 2 }), ['line 0', 'line 1', 'line 2']); // (below = older)
-  assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: ids[0] })).message.content, 'line 0');
+  assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: ids[0] })).val.content, 'line 0');
   assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: '999999' })).val, 'Message not found');
-  assert.deepEqual((await mist.ask({ cmd: 'messages_batch', channel: general.name, ids: [ids[0], '999999', ids[1]] })).messages.length, 2);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_batch', channel: general.name, ids: [ids[0], '999999', ids[1]] })).val.length, 2);
   const s = await mist.ask({ cmd: 'messages_search', channel: general.name, query: 'line', filters: { from: [`olive~${config.domain()}`] }, offset: 0 });
-  assert.equal(s.total, 6); assert.equal(s.results[0].content, 'line 5'); assert.equal(s.query, 'line');
-  assert.equal((await mist.ask({ cmd: 'messages_search', channel: general.name, query: 'line', filters: { from: ['nobody-here'] } })).total, 0);
-  assert.ok((await mist.ask({ cmd: 'pings_get' })).messages.some(m => m.content === 'hello there' && m.channel === general.name));
-  assert.ok((await mist.ask({ cmd: 'unreads_get' })).unreads[general.name].unread_count >= 6);
+  assert.equal(s.val.total, 6); assert.equal(s.val.results[0].content, 'line 5'); assert.equal(s.val.query, 'line');
+  assert.equal((await mist.ask({ cmd: 'messages_search', channel: general.name, query: 'line', filters: { from: ['nobody-here'] } })).val.total, 0);
+  assert.ok((await mist.ask({ cmd: 'pings_get' })).val.messages.some(m => m.content === 'hello there' && m.channel === general.name));
+  assert.ok((await mist.ask({ cmd: 'unreads_get' })).val[general.name].unread_count >= 6);
   await mist.ask({ cmd: 'unreads_ack', channel: general.name, message_id: ids[5] });
-  assert.equal((await mist.ask({ cmd: 'unreads_get' })).unreads[general.name].unread_count, 0);
+  assert.equal((await mist.ask({ cmd: 'unreads_get' })).val[general.name].unread_count, 0);
   assert.match((await mist.ask({ cmd: 'thread_create', channel: general.name })).val, /^Unknown command/);
   assert.equal((await mist.ask({ cmd: 'constructor' })).val, 'Unknown command: constructor');
   const ping = await mist.ask({ cmd: 'ping', sent_at: 5 });
@@ -244,7 +243,7 @@ test('a server their app lets sleep: GET /unreads with the session token says wh
   assert.equal((await poll()).status, 404);
   const back = await connect();
   back.send({ cmd: 'auth', session: token });
-  assert.equal((await back.wait('auth_error')).reason, 'kicked');
+  assert.equal((await back.wait('auth_error')).val.reason, 'kicked');
   await gone(back);
   await join(JAKE).then(gone); // (open server: back in for the tests after this one)
   require('../src/federation/limits').reset(); // (that was one more join from rotur.dev than the tests after this one count on)
@@ -269,7 +268,7 @@ test('profile looks for Nookara accounts: the accent and the Pro video ride in `
   db.run('UPDATE users SET nookara_id = ? WHERE id = ?', '4242', olive.id);
   try {
     const mist = await join(MIST);
-    const list = (await mist.ask({ cmd: 'users_list' })).users, me = list.find(v => v.username === `olive~${config.domain()}`);
+    const list = (await mist.ask({ cmd: 'users_list' })).val, me = list.find(v => v.username === `olive~${config.domain()}`);
     assert.deepEqual(me.account, { profile_video: 'https://cdn.nookara.cc/uploads/profile-video/4242.mp4', theme: { accent: '#aa33ff' } });
     assert.equal(me.cracked, true); // (their app reads `account` for server accounts only)
     assert.ok(list.filter(v => v.username !== me.username).every(v => v.account === undefined));
@@ -282,11 +281,11 @@ test('profile looks for Nookara accounts: the accent and the Pro video ride in `
     // Nookara not answering: no looks, and the list isn't held up for long
     looks._test.reset();
     looks._test.source(() => new Promise(() => {}));
-    const t = Date.now(), slow = (await mist.ask({ cmd: 'users_list' })).users.find(v => v.username === me.username);
+    const t = Date.now(), slow = (await mist.ask({ cmd: 'users_list' })).val.find(v => v.username === me.username);
     assert.equal(slow.account, undefined); assert.ok(Date.now() - t < 3000);
     looks._test.source(async () => { throw new Error('down'); });
     looks._test.reset();
-    assert.equal((await mist.ask({ cmd: 'users_list' })).users.find(v => v.username === me.username).account, undefined);
+    assert.equal((await mist.ask({ cmd: 'users_list' })).val.find(v => v.username === me.username).account, undefined);
     await gone(mist);
   } finally {
     db.run('UPDATE users SET nookara_id = ? WHERE id = ?', olive.nookara_id ?? null, olive.id);
@@ -304,56 +303,56 @@ test('channels nobody may see stay unseen, in lists, history, events and by id',
   const m = (await owner.post(`/api/v1/channels/${secret.cid}/messages`, { message: 'psst' })).body.message;
   const after = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: 'in the open' })).body.message;
 
-  await mist.wait(p => p.cmd === 'message_new' && p.message.id === after.id);
+  await mist.wait(p => p.cmd === 'message_new' && p.val.id === after.id);
   assert.ok(!mist.got.some(p => JSON.stringify(p).includes('psst')));
   assert.equal((await mist.ask({ cmd: 'messages_get', channel: 'staff-room' })).val, 'Channel not found');
   assert.equal((await mist.ask({ cmd: 'message_get', channel: general.name, id: m.id })).val, 'Message not found');
   for (const cmd of ['reaction_add', 'message_delete', 'message_edit', 'message_pin']) assert.equal((await mist.ask({ cmd, channel: general.name, id: m.id, emoji: '🔥', content: 'x' })).val, 'Message not found');
-  assert.equal((await mist.ask({ cmd: 'messages_search', query: 'psst' })).total, 0);
+  assert.equal((await mist.ask({ cmd: 'messages_search', query: 'psst' })).val.total, 0);
   // and nothing of another server by its ids
   const other = (await owner.post('/api/v1/servers', { name: 'Elsewhere', join_policy: 'open' })).body, far = (await owner.post(`/api/v1/channels/${other.channels[0].cid}/messages`, { message: 'far away' })).body.message;
   const there = await join(MIST, {}, `${host}/oc/${other.server.slug}`);
   assert.equal((await mist.ask({ cmd: 'message_delete', channel: general.name, id: far.id })).val, 'Message not found');
   const n = mist.got.length;
   const far2 = (await owner.post(`/api/v1/channels/${other.channels[0].cid}/messages`, { message: 'only there' })).body.message;
-  await there.wait(p => p.cmd === 'message_new' && p.message.id === far2.id);
+  await there.wait(p => p.cmd === 'message_new' && p.val.id === far2.id);
   assert.ok(!mist.got.slice(n).some(p => p.cmd === 'message_new'));
   await gone(mist); await gone(there);
 });
 
 test('people: the list, statuses, invisible, typing, roles, nicknames, a new name', async () => {
   const mist = await join(MIST), jake = await join(JAKE), name = 'olive~' + config.domain();
-  const users = (await mist.ask({ cmd: 'users_list' })).users, by = n => users.find(u => u.username === n);
+  const users = (await mist.ask({ cmd: 'users_list' })).val, by = n => users.find(u => u.username === n);
   assert.deepEqual([by('Mist').status.status, by('jake').status.status, by(name).status.status], ['online', 'online', 'online']);
   assert.deepEqual(by(name).roles, ['owner', 'user']);
   await settle(2200); // (who is here is told after two seconds)
   await jake.ask({ cmd: 'status_set', status: 'dnd', text: 'busy' });
-  const st = await mist.wait('user_status');
-  assert.deepEqual([st.username, st.status], ['jake', { status: 'dnd', text: 'busy' }]);
+  const st = await mist.wait('status_get');
+  assert.deepEqual([st.val.user.username, st.val.status], ['jake', { status: 'dnd', text: 'busy' }]);
   await jake.ask({ cmd: 'status_set', status: 'invisible' });
-  assert.equal((await mist.wait('user_disconnect')).username, 'jake');
+  assert.equal((await mist.wait('user_disconnect')).val.username, 'jake');
   assert.ok(await ember.waitFor(f => f.type === 'chat_presence' && f.user_id === `${JAKE}@rotur.dev` && f.presence === 'offline'));
-  assert.equal((await mist.ask({ cmd: 'status_get', user: 'jake' })).status.status, 'offline');
+  assert.equal((await mist.ask({ cmd: 'status_get', user: 'jake' })).val.status.status, 'offline');
   await jake.ask({ cmd: 'status_set', status: 'online' });
-  assert.equal((await mist.wait(p => p.cmd === 'user_connect' && p.user.username === 'jake')).user.status.status, 'online');
+  assert.equal((await mist.wait(p => p.cmd === 'user_connect' && p.val.username === 'jake')).val.status.status, 'online');
   const t = await jake.ask({ cmd: 'typing', channel: general.name, sent_at: 1 });
-  assert.equal(t.user, 'jake'); assert.equal(t.sent_at, 1);
-  assert.equal((await mist.wait('typing')).user, 'jake');
+  assert.equal(t.val.user.username, 'jake'); assert.equal(t.val.sent_at, 1);
+  assert.equal((await mist.wait('typing')).val.user.username, 'jake');
   assert.ok(await ember.waitFor(f => f.type === 'chat_typing' && f.user_id === `${JAKE}@rotur.dev`));
   ember.send({ type: 'chat_typing', channel: general.cid });
-  assert.equal((await mist.wait(p => p.cmd === 'typing' && p.user === name)).duration, 6000);
+  assert.equal((await mist.wait(p => p.cmd === 'typing' && p.val.user.username === name)).val.duration, 6000);
   const role = (await owner.post(api1('/roles'), { name: 'Regulars', color: '#ff8800' })).body.role;
   await owner.put(api1(`/members/${encodeURIComponent(`${JAKE}@rotur.dev`)}/roles/${role.rid}`));
-  assert.deepEqual((await mist.wait(p => p.cmd === 'user_roles_set' && p.roles.includes('Regulars'))).user, 'jake');
-  assert.equal((await mist.wait(p => p.cmd === 'roles_list' && p.roles.Regulars)).roles.Regulars.color, '#ff8800');
+  assert.deepEqual((await mist.wait(p => p.cmd === 'user_update' && p.val.roles?.includes('Regulars'))).val.user.username, 'jake');
+  assert.equal((await mist.wait(p => p.cmd === 'role_create' && p.val.name === 'Regulars')).val.color, '#ff8800');
   const nick = await jake.ask({ cmd: 'user_update', user: 'jake', updates: { nickname: 'Jakey' } });
-  assert.equal(nick.updates.nickname, 'Jakey', JSON.stringify(nick));
-  assert.ok(await mist.wait(p => p.cmd === 'user_update' && p.nickname === 'Jakey'));
+  assert.equal(nick.val.nickname, 'Jakey', JSON.stringify(nick));
+  assert.ok(await mist.wait(p => p.cmd === 'user_update' && p.val.nickname === 'Jakey'));
   assert.match((await mist.ask({ cmd: 'user_update', user: 'jake', updates: { nickname: 'x' } })).val, /permission/);
   USERS[JAKE].username = 'jakob';
   const second = await join(JAKE);
   assert.equal(second.ready.user.username, 'jakob');
-  assert.ok(await mist.wait(p => p.cmd === 'user_join' && p.user.username === 'jakob'));
+  assert.ok(await mist.wait(p => p.cmd === 'user_join' && p.val.username === 'jakob'));
   USERS[JAKE].username = 'jake';
   await gone(mist); await gone(jake); await gone(second);
 });
@@ -366,7 +365,7 @@ test('files: uploaded with the connection, and only by somebody in the server', 
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.attachment.name, 'a.txt'); assert.equal(r.body.attachment.mime_type, 'text/plain');
   const m = await mist.ask({ cmd: 'message_new', channel: general.name, content: '', attachments: [{ id: r.body.attachment.id }] });
-  assert.equal(m.cmd, 'message_new', JSON.stringify(m)); assert.equal(m.message.attachments[0].url, r.body.attachment.url);
+  assert.equal(m.cmd, 'message_new', JSON.stringify(m)); assert.equal(m.val.attachments[0].url, r.body.attachment.url);
   assert.equal(await (await fetch(r.body.attachment.url)).text(), 'hi there');
   await gone(mist);
 });
@@ -378,17 +377,17 @@ test('joining: password, invite, request and list, with the reasons their app kn
   await policy('password');
   const c = await connect();
   assert.deepEqual(c.hello.access_control, { mode: 'password', has_password: true });
-  assert.equal((await c.auth(SAM)).reason, 'password_required');
-  assert.equal((await c.auth(SAM, { server_password: 'no' })).reason, 'password_incorrect');
+  assert.equal((await c.auth(SAM)).val.reason, 'password_required');
+  assert.equal((await c.auth(SAM, { server_password: 'no' })).val.reason, 'password_incorrect');
   assert.equal((await c.auth(SAM, { server_password: 'open sesame' })).cmd, 'ready');
-  assert.equal((await c.ask({ cmd: 'user_leave' })).username, 'sam');
+  assert.equal((await c.ask({ cmd: 'user_leave' })).val.user.username, 'sam');
   await c.closed;
   // left: the old session doesn't bring them back in
   const d = await connect();
   assert.ok(!(await owner.get(api1('/members'))).body.members.some(m => /^sam@/.test(m.username)));
   await policy('invite');
-  assert.equal((await d.auth(SAM)).reason, 'invite_required');
-  assert.equal((await d.auth(SAM, { invite_code: 'NOPE1234' })).reason, 'invite_invalid');
+  assert.equal((await d.auth(SAM)).val.reason, 'invite_required');
+  assert.equal((await d.auth(SAM, { invite_code: 'NOPE1234' })).val.reason, 'invite_invalid');
   const inv = (await owner.post(api1('/invites'), {})).body, code = (inv.invite || inv).code;
   assert.equal((await api(base).get(`/oc/${cove.slug}/invite/${code}/check`)).body.valid, true);
   assert.equal((await api(base).get(`/oc/${cove.slug}/invite/zzzzzzzz/check`)).body.valid, false);
@@ -396,16 +395,16 @@ test('joining: password, invite, request and list, with the reasons their app kn
   await d.ask({ cmd: 'user_leave' }); await d.closed;
   await policy('allowlist');
   const e = await connect();
-  assert.equal((await e.auth(SAM)).reason, 'not_whitelisted');
+  assert.equal((await e.auth(SAM)).val.reason, 'not_whitelisted');
   await policy('request');
-  assert.equal((await e.auth(SAM)).reason, 'application_required');
+  assert.equal((await e.auth(SAM)).val.reason, 'application_required');
   const ap = await e.ask({ cmd: 'application_submit', message: 'let me in' });
-  assert.equal(ap.status, 'pending', JSON.stringify(ap));
-  assert.equal((await e.auth(SAM)).reason, 'application_pending');
+  assert.equal(ap.val.status, 'pending', JSON.stringify(ap));
+  assert.equal((await e.auth(SAM)).val.reason, 'application_pending');
   const n = e.got.length;
   assert.equal((await owner.get(api1('/requests'))).body.requests[0].message, 'let me in');
   assert.equal((await owner.post(api1(`/requests/${encodeURIComponent(`${SAM}@rotur.dev`)}/accept`))).status, 200);
-  assert.equal((await e.wait('ready', n)).user.username, 'sam');
+  assert.equal((await e.wait('ready', n)).val.user.username, 'sam');
   await gone(e);
   await policy('open');
 });
@@ -414,29 +413,29 @@ test('moderation from both sides: timeouts, kicks, bans, reports', async () => {
   const role = (await owner.post(api1('/roles'), { name: 'Mods', permissions: require('../src/perms').P.KICK | require('../src/perms').P.BAN })).body.role;
   await owner.put(api1(`/members/${encodeURIComponent(`${MIST}@rotur.dev`)}/roles/${role.rid}`));
   const mist = await join(MIST), sam = await join(SAM);
-  assert.ok((await mist.ask({ cmd: 'roles_list' })).roles.Mods.permissions.includes('manage_users'));
-  assert.equal((await mist.ask({ cmd: 'user_timeout', user: 'sam', timeout: 60 })).timeout, 60);
-  assert.ok((await sam.wait('rate_limit')).length > 50000);
+  assert.ok((await mist.ask({ cmd: 'roles_list' })).val.roles.Mods.permissions.includes('manage_users'));
+  assert.equal((await mist.ask({ cmd: 'user_timeout', user: 'sam', timeout: 60 })).val.duration, 60);
+  assert.ok((await sam.wait('rate_limit')).val.length > 50000);
   assert.match((await sam.ask({ cmd: 'message_new', channel: general.name, content: 'hm' })).val, /^You are timed out/);
   await mist.ask({ cmd: 'user_timeout', user: 'sam', timeout: 0 });
-  assert.equal((await sam.wait(p => p.cmd === 'rate_limit' && p.length === 0)).length, 0);
+  assert.equal((await sam.wait(p => p.cmd === 'rate_limit' && p.val.length === 0)).val.length, 0);
   assert.match((await sam.ask({ cmd: 'user_kick', user: 'Mist' })).val, /permission/);
   const bad = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'report me' });
-  assert.equal((await sam.ask({ cmd: 'report_create', target_type: 'message', target_id: bad.message.id, reason: 'why not', destination: 'owner' })).report.status, 'open');
+  assert.equal((await sam.ask({ cmd: 'report_create', target_type: 'message', target_id: bad.val.id, reason: 'why not', destination: 'owner' })).val.status, 'open');
   assert.equal((await owner.get(api1('/reports'))).body.reports[0].reason, 'why not');
-  assert.equal((await mist.ask({ cmd: 'user_kick', user: 'sam' })).kicked, true);
-  assert.equal((await sam.wait('auth_error')).reason, 'kicked');
+  assert.equal((await mist.ask({ cmd: 'user_kick', user: 'sam' })).val.kicked, true);
+  assert.equal((await sam.wait('auth_error')).val.reason, 'kicked');
   await sam.closed;
   // their app reconnects with the session it has: that isn't a way back in
   const back = await connect();
   back.send({ cmd: 'auth', session: sam.ready.session_token });
-  assert.equal((await back.wait('auth_error')).reason, 'session_expired');
+  assert.equal((await back.wait('auth_error')).val.reason, 'session_expired');
   const sam2 = await join(SAM);
-  assert.equal((await mist.ask({ cmd: 'user_ban', user: 'sam' })).banned, true);
-  assert.equal((await sam2.wait('auth_error')).reason, 'banned');
-  assert.deepEqual((await mist.ask({ cmd: 'users_banned' })).users, ['sam']);
-  assert.equal((await back.auth(SAM)).reason, 'banned');
-  assert.equal((await mist.ask({ cmd: 'user_unban', user: 'sam' })).unbanned, true);
+  assert.equal((await mist.ask({ cmd: 'user_ban', user: 'sam' })).val.banned, true);
+  assert.equal((await sam2.wait('auth_error')).val.reason, 'banned');
+  assert.deepEqual((await mist.ask({ cmd: 'users_banned' })).val.map(u => u.username), ['sam']);
+  assert.equal((await back.auth(SAM)).val.reason, 'banned');
+  assert.equal((await mist.ask({ cmd: 'user_unban', user: 'sam' })).val.unbanned, true);
   assert.equal((await back.auth(SAM)).cmd, 'ready');
   await gone(back); await gone(mist);
 });
@@ -447,22 +446,22 @@ test('emojis, channels and the name change over there while they look', async ()
   const fd = new FormData(); fd.append('name', 'wave'); fd.append('file', new Blob([png], { type: 'image/png' }), 'wave.png');
   const e = await owner.raw('POST', api1('/emojis'), fd);
   assert.equal(e.status, 200, JSON.stringify(e.body));
-  const id = Object.keys((await mist.wait('emoji_list')).emojis)[0], eid = e.body.emoji.eid;
+  const id = Object.keys((await mist.wait(p => p.cmd === 'assets_get' && p.val.type === 'emoji')).val.emojis)[0], eid = e.body.emoji.eid;
   assert.equal(id, String(parseInt(eid.slice(1), 16))); // (their app only shows ids that are numbers)
   const pic = await fetch(`${base}/emojis/oc/${cove.slug}/${id}`);
   assert.equal(pic.status, 200); assert.match(pic.headers.get('content-type'), /^image\//);
   const address = `${host}/oc/${cove.slug}`, m = await mist.ask({ cmd: 'message_new', channel: general.name, content: `<emoji:${address}/${id}> hi` });
-  assert.equal(m.message.content, `<emoji:${host}/${id}> hi`); // (and only a bare host)
+  assert.equal(m.val.content, `<emoji:${host}/${id}> hi`); // (and only a bare host)
   assert.equal((await fetch(`${base}/emojis/${id}`)).status, 200);
-  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.message.id)).message.body, `<:wave:${eid}> hi`);
-  assert.equal((await mist.ask({ cmd: 'reaction_add', channel: general.name, id: m.message.id, emoji: `<emoji:${host}/${id}>` })).emoji, `<emoji:${host}/${id}>`);
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.val.id)).message.body, `<:wave:${eid}> hi`);
+  assert.equal((await mist.ask({ cmd: 'reaction_add', channel: general.name, id: m.val.id, emoji: `<emoji:${host}/${id}>` })).val.emoji, `<emoji:${host}/${id}>`);
   const sd = new FormData(); sd.append('name', 'hug'); sd.append('file', new Blob([png], { type: 'image/png' }), 'hug.png');
   sticker = (await owner.raw('POST', api1('/stickers'), sd)).body.sticker.tid;
   const n = mist.got.length;
   await owner.post(api1('/channels'), { name: 'brand-new' });
   assert.ok((await mist.wait('channels_get', n)).val.some(c => c.name === 'brand-new'));
   await owner.patch(api1(''), { name: 'Testing Cove' });
-  assert.equal((await mist.wait('server_update')).name, 'Testing Cove');
+  assert.equal((await mist.wait('server_update')).val.name, 'Testing Cove');
   await gone(mist);
 });
 
@@ -475,29 +474,30 @@ test('a name of its own for every server, and no other name counts', async () =>
   const byId = await connect(host, { headers: { Host: `oc-${cove.sid}.example.test` } });
   assert.ok(byId.key.startsWith(`originChats-http://oc-${cove.sid}.example.test-`));
   assert.equal((await byId.auth(MIST)).cmd, 'ready');
-  const bySlug = `<sticker:oc-${cove.slug}.example.test/${Object.keys((await byId.ask({ cmd: 'sticker_list' })).stickers)[0]}>`; // (copied from someone who has it by the other name)
-  assert.match((await byId.ask({ cmd: 'message_new', channel: general.name, content: bySlug })).message.content, new RegExp(`^<sticker:oc-${cove.sid}\\.`));
+  const bySlug = `<sticker:oc-${cove.slug}.example.test/${Object.keys((await byId.ask({ cmd: 'sticker_list' })).val.stickers)[0]}>`; // (copied from someone who has it by the other name)
+  assert.match((await byId.ask({ cmd: 'message_new', channel: general.name, content: bySlug })).val.content, new RegExp(`^<sticker:oc-${cove.sid}\\.`));
   await gone(byId);
   const c = await connect(host, { headers: { Host: `oc-${cove.slug}.example.test` } });
   assert.ok(c.key.startsWith(`originChats-http://oc-${cove.slug}.example.test-`));
-  c.ready = await c.auth(MIST);
-  assert.equal(c.ready.cmd, 'ready');
-  const sid = Object.keys((await c.ask({ cmd: 'sticker_list' })).stickers)[0], m = await c.ask({ cmd: 'message_new', channel: general.name, content: `<sticker:oc-${cove.slug}.example.test/${sid}>` });
-  assert.equal(m.message.content, `<sticker:oc-${cove.slug}.example.test/${sid}>`);
-  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.message.id)).message.sticker.tid, sticker);
+  const r2 = await c.auth(MIST);
+  assert.equal(r2.cmd, 'ready');
+  c.ready = r2.val;
+  const sid = Object.keys((await c.ask({ cmd: 'sticker_list' })).val.stickers)[0], m = await c.ask({ cmd: 'message_new', channel: general.name, content: `<sticker:oc-${cove.slug}.example.test/${sid}>` });
+  assert.equal(m.val.content, `<sticker:oc-${cove.slug}.example.test/${sid}>`);
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === m.val.id)).message.sticker.tid, sticker);
   // pictures go out with the server's own address (their app can't load the others) and are what they were in here
   const at = `http://oc-${cove.slug}.example.test`, pub = new URL(config.publicUrl()).origin;
   const said = `${pub}/uploads/a/b.png and https://cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`;
   const pic = (await owner.post(`/api/v1/channels/${general.cid}/messages`, { message: said })).body.message;
-  const there = (await c.wait(p => p.cmd === 'message_new' && p.message.id === pic.id)).message;
+  const there = (await c.wait(p => p.cmd === 'message_new' && p.val.id === pic.id)).val;
   assert.equal(there.content, `${at}/uploads/a/b.png and ${at}/picture/cdn.nookara.cc/uploads/x/y.gif?v=2 and https://cdn.nookara.cc/uploads/x/y.zip and https://nookara.cc/u/olive`);
   const back = await c.ask({ cmd: 'message_new', channel: general.name, content: there.content });
-  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === back.message.id)).message.body, said);
+  assert.equal((await ember.waitFor(f => f.type === 'chat_message' && f.message.id === back.val.id)).message.body, said);
   const get = path => new Promise((ok, no) => http.get(`http://${host}${path}`, { headers: { Host: `oc-${cove.slug}.example.test` } }, r => { r.resume(); ok([r.statusCode, r.headers.location]); }).on('error', no));
   assert.deepEqual(await get('/picture/cdn.nookara.cc/uploads/x/y.gif'), [302, 'https://cdn.nookara.cc/uploads/x/y.gif']);
   for (const p of ['/picture/evil.test/uploads/x.gif', '/picture/cdn.nookara.cc.evil.test/uploads/x.gif', '/picture/s-me.nookara.cc/uploads/x.gif', '/picture/nookara.cc/login']) assert.equal((await get(p))[0], 404, p);
   // people from elsewhere are called their plain name in its lists
-  const olive = (await c.ask({ cmd: 'users_list' })).users.find(u => /^olive~/.test(u.username));
+  const olive = (await c.ask({ cmd: 'users_list' })).val.find(u => /^olive~/.test(u.username));
   assert.equal(olive.nickname, 'olive');
   // ... and have a profile their app may read: it asks Rotur for everybody who isn't `cracked`
   assert.equal(olive.cracked, true);
@@ -564,34 +564,34 @@ test('slash commands: Ember bots\' commands in their app, run as them, and the a
 
   const mist = await join(MIST);
   const listed = await mist.ask({ cmd: 'slash_list' });
-  const by = n => listed.commands.find(c => c.name === n);
-  assert.deepEqual(listed.commands.map(c => c.name).sort(), ['quote', 'tools-more-roll', 'tools-ping']); // (grant needs a role, Save quote runs on a message)
+  const by = n => listed.val.find(c => c.name === n);
+  assert.deepEqual(listed.val.map(c => c.name).sort(), ['quote', 'tools-more-roll', 'tools-ping']); // (grant needs a role, Save quote runs on a message)
   assert.equal(by('quote').registeredBy, `Quoter~${config.domain()}`);
   assert.deepEqual(by('quote').options.map(o => [o.name, o.type, o.required]), [['user', 'user', true], ['text', 'str', true], ['size', 'int', false], ['style', 'enum', false]]);
   assert.deepEqual(by('quote').options[3].choices, ['Dark', 'Light']);
   assert.deepEqual(by('tools-more-roll').options.map(o => o.type), ['float']);
-  assert.ok((await mist.ask({ cmd: 'capabilities' })).val.includes('slash_call'));
+  assert.ok(mist.hello.capabilities.includes('slash_call') && mist.hello.capabilities.includes('slash_use'));
 
   // a call: the bot gets it as from Ember's own / menu, values turned back into Ember's
   const call = await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'quote', username: `Quoter~${config.domain()}`, args: { user: `olive~${config.domain()}`, text: 'hi', style: 'Dark', size: 3 } });
-  assert.equal(call.val, true);
-  const ev = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === call.id)).d;
+  assert.equal(typeof call.val, 'string'); // (the call's id)
+  const ev = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === call.val)).d;
   const opt = Object.fromEntries(ev.data.options.map(o => [o.name, o.value]));
   assert.deepEqual([ev.data.name, opt.text, opt.style, opt.size], ['quote', 'hi', 'dark', 3]);
   assert.equal(ev.data.resolved.users[opt.user].username, 'olive');
   assert.equal((await botCall('POST', `/interactions/${ev.id}/${ev.token}/callback`, { type: 4, data: { content: 'a quote' } }, false)).status, 204);
-  const answer = (await mist.wait(p => p.cmd === 'message_new' && p.message.content === 'a quote')).message;
+  const answer = (await mist.wait(p => p.cmd === 'message_new' && p.val.content === 'a quote')).val;
   assert.deepEqual(answer.interaction, { command: 'quote', username: 'Mist', user_id: MIST });
   assert.equal(answer.user, `Quoter~${config.domain()}`);
   // and the same answer as history shows it
-  assert.deepEqual((await mist.ask({ cmd: 'message_get', channel: general.name, id: answer.id })).message.interaction, answer.interaction);
+  assert.deepEqual((await mist.ask({ cmd: 'message_get', channel: general.name, id: answer.id })).val.interaction, answer.interaction);
 
   // a private answer reaches only them, marked so
   const sub = await mist.ask({ cmd: 'slash_call', channel: general.name, command: 'tools-ping' });
-  const ev2 = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === sub.id)).d;
+  const ev2 = (await frame(f => f.t === 'INTERACTION_CREATE' && f.d.id === sub.val)).d;
   assert.deepEqual(ev2.data.options.map(o => o.name), ['ping']);
   await botCall('POST', `/interactions/${ev2.id}/${ev2.token}/callback`, { type: 4, data: { content: 'pong', flags: 64 } }, false);
-  const eph = (await mist.wait(p => p.cmd === 'message_new' && p.message.content === 'pong')).message;
+  const eph = (await mist.wait(p => p.cmd === 'message_new' && p.val.content === 'pong')).val;
   assert.equal(eph.ephemeral, true); assert.equal(eph.interaction.command, 'tools-ping');
 
   // what can't be run says so, in words their app shows
@@ -603,17 +603,71 @@ test('slash commands: Ember bots\' commands in their app, run as them, and the a
   // a new command: the list again, by itself
   const at = mist.got.length;
   await cmd({ name: 'hello', description: 'Say hello' });
-  assert.ok((await mist.wait('slash_list', at)).commands.some(c => c.name === 'hello'));
+  assert.ok((await mist.wait('slash_add', at)).val.some(c => c.name === 'hello'));
   gw.close(); await gone(mist);
+});
+
+test("their app of 2026-12-17: the new names, everything in val, people as references", async () => {
+  const mist = await join(MIST), jake = await join(JAKE);
+  assert.equal(mist.ready.user.username, 'Mist'); assert.equal(typeof mist.ready.session_token, 'string');
+  for (const c of ['users_get', 'user_get', 'roles_get', 'assets_get', 'slashes_get', 'slash_use', 'reaction_new', 'reaction_delete', 'status_edit', 'user_edit', 'report_new', 'message_pinning', 'message_search', 'asset_types']) assert.ok(mist.hello.capabilities.includes(c), c);
+  // capabilities is told, not asked: no answer, and the reaction events then come by the names it took
+  jake.send({ cmd: 'capabilities', val: ['message_react_add'] });
+  const all = (await mist.ask({ cmd: 'users_get' })).val;
+  assert.ok(all.some(u => u.username === 'jake')); assert.deepEqual(all.map(u => u.username), [...all.map(u => u.username)].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())));
+  assert.equal((await mist.ask({ cmd: 'user_get', user: 'jake' })).val.id, JAKE);
+  const roles = (await mist.ask({ cmd: 'roles_get' })).val;
+  assert.ok(roles.roles.owner && roles.roles.user && 'payee' in roles);
+  assert.equal((await mist.ask({ cmd: 'assets_get', type: 'sticker' })).val.type, 'sticker');
+  assert.ok((await mist.ask({ cmd: 'assets_get', type: 'emoji' })).val.emojis);
+  // messages: one command for a page, a window, by ids, the pins and a search
+  const a = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'new world one' }), b = await mist.ask({ cmd: 'message_new', channel: general.name, content: 'new world two' });
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, limit: 2 })).val.messages.map(m => m.content), ['new world one', 'new world two']);
+  const w = (await mist.ask({ cmd: 'messages_get', channel: general.name, around: a.val.id, bounds: { above: 1, below: 0 } })).val;
+  assert.deepEqual([w.messages.map(m => m.content), w.at_end], [['new world one', 'new world two'], false]);
+  assert.deepEqual((await mist.ask({ cmd: 'messages_get', channel: general.name, ids: [b.val.id, a.val.id, b.val.id] })).val.map(m => m.content), ['new world two', 'new world one']);
+  const found = (await mist.ask({ cmd: 'messages_get', channel: general.name, query: 'new world', filters: { from: 'Mist' } })).val;
+  assert.equal(found.total, 2); assert.equal(found.query, 'new world');
+  // reactions: jake asked for the older names, so gets those; the one reacting hears back by the name it used
+  const r = await mist.ask({ cmd: 'reaction_new', channel: general.name, id: a.val.id, emoji: '🌱' });
+  assert.deepEqual([r.cmd, r.val.user.username, r.val.total], ['reaction_new', 'Mist', 1]);
+  const theirs = await jake.wait(p => /react/.test(p.cmd) && p.val?.emoji === '🌱');
+  assert.equal(theirs.cmd, 'message_react_add'); assert.equal(theirs.val.user.id, MIST);
+  assert.equal((await mist.ask({ cmd: 'reaction_delete', channel: general.name, id: a.val.id, emoji: '🌱' })).val.total, 0);
+  // an edit and a delete
+  const e = await mist.ask({ cmd: 'message_edit', channel: general.name, id: b.val.id, content: 'new world 2' });
+  assert.deepEqual([e.cmd, e.val.content, e.val.edited], ['message_edit', 'new world 2', true]);
+  assert.equal((await jake.wait(p => p.cmd === 'message_edit' && p.val.id === b.val.id && p.val.content === 'new world 2')).channel, general.name);
+  const d = await mist.ask({ cmd: 'message_delete', channel: general.name, id: b.val.id });
+  assert.equal(d.val, b.val.id); assert.ok(await jake.wait(p => p.cmd === 'message_delete' && p.val === b.val.id));
+  // status, a nickname, typing
+  assert.deepEqual((await jake.ask({ cmd: 'status_edit', status: 'idle', text: 'tea' })).val, { status: 'idle', text: 'tea' });
+  const seen = await mist.wait(p => p.cmd === 'status_get' && p.val.user.id === JAKE && p.val.status.status === 'idle');
+  assert.equal(seen.val.status.text, 'tea');
+  const nick = await jake.ask({ cmd: 'user_edit', user: 'jake', updates: { nickname: 'J' } });
+  assert.deepEqual([nick.cmd, nick.val.user.username, nick.val.nickname], ['user_edit', 'jake', 'J']);
+  assert.match((await jake.ask({ cmd: 'user_edit', user: 'jake', updates: { roles: ['owner'] } })).val, /permission/);
+  await jake.ask({ cmd: 'user_edit', user: 'jake', updates: { nickname: null } });
+  const t = await jake.ask({ cmd: 'typing', channel: general.name });
+  assert.deepEqual([t.val.user.id, t.val.duration], [JAKE, 6000]);
+  assert.equal((await mist.wait(p => p.cmd === 'typing' && p.val.user.id === JAKE)).val.duration, 6000);
+  // a report, the unreads and the pings
+  assert.equal((await jake.ask({ cmd: 'report_new', target_type: 'message', target_id: a.val.id, reason: 'testing', destination: 'owner' })).val.status, 'open');
+  const ack = await mist.ask({ cmd: 'unreads_ack', channel: general.name });
+  assert.equal(ack.channel, general.name); assert.equal(typeof ack.val, 'number');
+  assert.equal((await mist.ask({ cmd: 'unreads_get' })).val[general.name].unread_count, 0);
+  assert.ok(Array.isArray((await mist.ask({ cmd: 'pings_get' })).val.messages));
+  await gone(mist); await gone(jake);
+  require('../src/federation/limits').reset(); // (two more joins from rotur.dev than the test after this one counts on)
 });
 
 test('whoever may not be here any more is out', async () => {
   const mist = await join(MIST), other = await connect();
   await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'none', list: [] } } });
   mist.send({ cmd: 'users_list' });
-  assert.equal((await mist.wait('auth_error')).reason, 'session_expired');
+  assert.equal((await mist.wait('auth_error')).val.reason, 'session_expired');
   await mist.closed;
-  assert.ok(!(await other.auth(MIST)).channels);
+  assert.ok(!(await other.auth(MIST)).val.channels);
   assert.equal(await fails(connect()), '404');
   await owner.patch(api1('/settings'), { join: { remote_accounts: { mode: 'inherit', list: [] } } });
   const back = await join(MIST);

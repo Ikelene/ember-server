@@ -42,7 +42,7 @@ class VSock extends EventEmitter {
 
 class Conn {
   constructor(ws, { c, place, ip, origin, ua }) {
-    Object.assign(this, { ws, place, ip, origin, ua, cid: c.id, sid: c.sid, me: null, token: null, uploadToken: null, applicant: null, sock: null, temp: null, held: null, updated: null, leaving: false });
+    Object.assign(this, { ws, place, ip, origin, ua, cid: c.id, sid: c.sid, me: null, token: null, uploadToken: null, applicant: null, sock: null, temp: null, held: null, updated: null, leaving: false, reported: null, shown: {} });
     Object.assign(this, { alive: true, since: Date.now(), queue: Promise.resolve(), waiting: 0, timers: new Map(), fps: limiter(MAX_FPS, 1000) });
     // what their app asks Rotur to vouch for: this address and nothing else, and this connection only
     this.key = `originChats-${place.base}-${crypto.randomBytes(24).toString('base64url')}`;
@@ -81,7 +81,7 @@ class Conn {
   async run(p) {
     if (this.ws.readyState !== 1 || !db.raw()) return;
     if (p.cmd === 'auth') return this.auth(p);
-    if (p.cmd === 'application_submit') return this.apply(p);
+    if (p.cmd === 'application_new' || p.cmd === 'application_submit') return this.apply(p);
     if (!this.me) return this.fail(p, 'Sign in first.');
     if (!this.still()) return this.out();
     if (!Object.hasOwn(DO, p.cmd)) return this.fail(p, `Unknown command: ${p.cmd.slice(0, 60)}`);
@@ -90,15 +90,15 @@ class Conn {
       if (o) this.answer(p, o);
     } catch (e) { oops(p.cmd, e); this.fail(p, errorText(e)); } finally { X.fresh(); }
   }
-  // a change comes back to the one who made it as an event: that event, is(it, what act gave), is also the answer. other(): the
-  // answer when there was none (nothing changed)
+  // a change comes back to the one who made it as an event: that event, is(it, what act gave), is also the answer (under the name it
+  // was asked by: an older name gets its answer by that name). other(): the answer when there was none (nothing changed)
   async echo(p, is, act, other) {
     const held = this.held = [];
     let out, bad = null;
     try { out = await act(); } catch (e) { bad = e; }
     this.held = null;
     const mine = bad ? -1 : held.findIndex(o => is(o, out));
-    held.forEach((o, i) => this.write(i === mine && p.listener !== undefined ? { ...o, listener: p.listener } : o));
+    held.forEach((o, i) => this.write(i === mine ? { ...o, cmd: p.cmd, ...(p.listener !== undefined ? { listener: p.listener } : {}) } : o));
     if (bad) throw bad;
     if (mine < 0) this.answer(p, other(out));
     return out;
@@ -139,7 +139,8 @@ class Conn {
   unreads(s) { return K.unreads(this.sid, this.me, s); }
 
   // ---------- signing in ----------
-  refuse(reason, val) { const c = this.c; this.write({ cmd: 'auth_error', val, ...(reason ? { reason } : {}), ...(c ? { mode: accessOf(c).mode } : {}) }); }
+  // (a refusal with a reason says it in an object, with the server's access mode; anything else is just the words)
+  refuse(reason, val) { const c = this.c; this.write({ cmd: 'auth_error', val: reason ? { message: val, reason, ...(c ? { mode: accessOf(c).mode } : {}) } : val }); }
   // may this person still be here? (their session, the homeserver's ban, the switch and the server's own rule)
   still() {
     const s = this.token && this.me && auth.resolveSession(this.token), c = s && this.c;
@@ -197,9 +198,9 @@ class Conn {
   // auth_success has to come first: only then does their app ask for the roles and emojis
   welcome() {
     const s = this.space(), until = require('../moderation').timeoutUntil(s.c, this.me.id);
-    this.write({ cmd: 'auth_success', val: 'Authentication Successful' });
-    this.write({ cmd: 'ready', user: s.user(this.me, u => X.statusOf(u, this.me)), session_token: this.token, channels: s.channels(this.me.id), unreads: this.unreads(s), local_upload_token: this.uploadToken });
-    if (until) this.write({ cmd: 'rate_limit', length: until - Date.now(), reason: 'You are timed out on this server.' });
+    this.write({ cmd: 'auth_success', val: true });
+    this.write({ cmd: 'ready', val: { user: s.user(this.me, u => X.statusOf(u, this.me)), channels: s.channels(this.me.id), unreads: this.unreads(s), local_upload_token: this.uploadToken, session_token: this.token } });
+    if (until) this.write({ cmd: 'rate_limit', val: { length: until - Date.now(), reason: 'You are timed out on this server.' } });
   }
   // a server where a moderator lets people in: they write something first, and hear the answer while they are still connected
   applies(user) {
@@ -216,8 +217,7 @@ class Conn {
       if (!c || !X.takes(c) || !auth.userById(user.id) || auth.userById(user.id).banned) throw err('remote_not_allowed', 403);
       const r = await C().joinServer(c.sid, user, null, { message });
       if (!r.pending) return this.accepted(); // (the rule changed meanwhile)
-      const name = T.nameOf(user);
-      this.answer(p, { application: { id: T.idOf(user.principal), user: name, username: name, message, status: 'pending' }, status: 'pending' });
+      this.answer(p, { val: { id: T.idOf(user.principal), message, status: 'pending', created_at: T.sec(Date.now()), reviewed_at: null, user: T.refOf(user), reviewed_by: null } });
     } catch (e) { if (JOIN[e.code]) this.turnedAway('apply', e); else { oops('apply', e); this.fail(p, errorText(e)); } }
   }
   accepted() { if (this.applicant && !this.me) return this.enter(this.applicant, null, {}).catch(e => this.turnedAway('accepted', e)); }
@@ -247,13 +247,13 @@ class Conn {
     if (code === 4001) return this.out();
     this.end(1012, String(reason || 'closed').slice(0, 100));
   }
-  // something that is sent whole: once, when a burst of changes is over
+  // something that is sent whole (or what changed in it: make gives a list): once, when a burst of changes is over
   later(what, make) {
     if (this.timers.has(what)) return;
     this.timers.set(what, setTimeout(() => {
       this.timers.delete(what);
       if (!this.me || this.ws.readyState !== 1 || !db.raw()) return;
-      try { const s = X.spaceOf(this.cid); if (s?.snap.isMember(this.me.id)) this.say(make(s)); } catch (e) { console.error('[originchats]', what, e.stack || e.message); }
+      try { const s = X.spaceOf(this.cid); if (s?.snap.isMember(this.me.id)) for (const o of [].concat(make(s))) this.say(o); } catch (e) { console.error('[originchats]', what, e.stack || e.message); }
     }, 100).unref());
   }
   frame(f) {

@@ -346,4 +346,7 @@ function embedOut(e) {
   return out.title || out.description || out.author || out.footer || out.fields || out.image || out.thumbnail || out.video ? out : null;
 }
 
-module.exports = { ROTUR, Space, idOf, principalOf, nameOf, userFrom, homeOf, nookaraHost, sec, http, attachmentOut, filesOut, filesIn, pictureAt };
+// a person named without the rest of them (their 2026-12-17 protocol: a user reference)
+const refOf = u => ({ id: idOf(u.principal ?? u.id), username: nameOf(u) });
+
+module.exports = { ROTUR, Space, idOf, principalOf, nameOf, refOf, userFrom, homeOf, nookaraHost, sec, http, attachmentOut, filesOut, filesIn, pictureAt };

@@ -2575,6 +2575,8 @@ People of [originChats](https://originchats.com) can join the servers here from 
 
 **Events** come from the gateway (§7): a connection is a socket there like any other, so it gets what its person may see. `invisible` in their app counts as offline here.
 
+**Their protocol of 2026-12-17.** Every answer and event has its payload in `val`, and people inside a payload are user references (`{ id, username }`). Commands go by their current names (`users_get`, `roles_get`, `assets_get`, `messages_get` for pages, windows, ids, pins and searches, `message_edit` with `pinned`, `reaction_new` / `reaction_delete`, `status_edit`, `user_edit`, `slashes_get` / `slash_use`, `report_new`, `application_new`); the older names are aliases, answered under the name they came by. `capabilities` is told, not answered: a connection that lists `message_react_add` without `reaction_new` gets reactions by the older names. Role and slash command changes go out as what changed since that connection last saw the list (`role_create` / `role_update` / `role_delete` / `role_reorder`, `slash_add` / `slash_remove`).
+
 **Ids.** Custom emojis and stickers have numbers over there: the ten hex digits of the `eid` / `tid`, read as a number (§6.1.2).
 
-Not translated: threads, voice, polls, slash commands, webhooks, changing the server, DMs.
+Not translated: threads, voice, polls, webhooks, changing the server, DMs. Slash commands are: the commands of the server's Ember bots (`src/originchats/slash.js`).
