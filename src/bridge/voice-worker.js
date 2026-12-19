@@ -246,7 +246,7 @@ class EmberPeer extends EventEmitter {
 // ---------------------------------------------------------------- Ember -> Discord mixer
 class Mixer {
   constructor(link) {
-    this.link = link; this.peers = new Map(); this.speaking = false; this.silent = 0; this.stats = { fromEmber: 0, toDiscord: 0 };
+    this.link = link; this.peers = new Map(); this.sfx = []; this.speaking = false; this.silent = 0; this.stats = { fromEmber: 0, toDiscord: 0 };
     this.enc = new OpusScript(RATE, 2, OpusScript.Application.AUDIO);
     try { this.enc.encoderCTL?.(4002, 64000); } catch { /* default bitrate */ }
     let next = performance.now() + 20;
@@ -267,6 +267,8 @@ class Mixer {
     while (p.len > MAXBUF) { const h = p.q.shift(); p.len -= h.length; }
   }
   gone(userId) { this.peers.delete(userId); }
+  // a soundboard clip (mono 48 kHz Int16) played into the Discord side with everyone else
+  addSfx(pcm, gain) { if (pcm?.length && this.sfx.length < 8) this.sfx.push({ pcm, gain: Math.max(0.05, Math.min(1, gain || 1)), pos: 0 }); }
   pull(p) {
     if (!p.started) { if (p.len < PREBUF) return null; p.started = true; }
     if (p.len < FRAME) { p.started = false; return null; }
@@ -286,6 +288,12 @@ class Mixer {
     let any = false;
     for (const p of this.peers.values()) { const s = this.pull(p); if (s) { any = true; for (let i = 0; i < FRAME; i++) acc[i] += s[i]; } }
     if (!conn || conn.state.status !== DV.VoiceConnectionStatus.Ready) return;
+    for (const s of this.sfx) { // (only once Discord is ready, so a clip played while the bot is still joining isn't eaten silently)
+      const n = Math.min(FRAME, s.pcm.length - s.pos);
+      for (let i = 0; i < n; i++) acc[i] += s.pcm[s.pos + i] * s.gain;
+      s.pos += FRAME; any = true;
+    }
+    if (this.sfx.length) this.sfx = this.sfx.filter(s => s.pos < s.pcm.length);
     if (any) {
       const st = Buffer.alloc(FRAME * 4);
       for (let i = 0; i < FRAME; i++) {
@@ -383,6 +391,7 @@ parentPort.on('message', m => {
   try {
     if (m.t === 'start') startLink(m.link);
     else if (m.t === 'stop') stopLink(m.key);
+    else if (m.t === 'sfx') links.get(m.key)?.mixer.addSfx(m.pcm, m.gain);
     else if (m.t === 'people') { const l = links.get(m.key); if (l) { l.people = m.list || []; syncPubs(l); } }
     else if (m.t === 'vsu') adapters.get(String(m.d.guild_id))?.onVoiceStateUpdate(m.d);
     else if (m.t === 'vsrv') adapters.get(String(m.d.guild_id))?.onVoiceServerUpdate(m.d);

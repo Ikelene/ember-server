@@ -215,6 +215,7 @@ async function onFrame(sock, msg) {
         const sb = require('./soundboard'), r = msg.sound && typeof msg.sound === 'object' ? sb.external(me, ch.community_id, msg.sound) : sb.playable(me, msg.sound, ch.community_id);
         if (r.error) return reply({ type: 'voice_sound_failed', reason: r.error });
         for (const s of V().socketsIn(room)) send(s, { type: 'voice_sound', by: me.username, channel: ch.cid, sound: r.sound });
+        try { require('./bridge/voice-bridge').playSound(room, r.sound); } catch { /* no bridge: nothing to carry over */ }
         break;
       }
       case 'chat_profile_refresh': require('./profiles').nudge(require('./compat').nookaraIdOf(msg)).catch(() => {}); break; // Ember saw a live Nookara profile change: pull it now
