@@ -51,7 +51,7 @@ function exportCommunity(sid, me) {
     settings: { join_policy: c.join_policy, allow_uploads: !!c.allow_uploads, upload_max_mb: c.upload_max_mb, rules: require('./settings').exportable(c) },
     categories: C.categoriesOf(c),
     channels: allChannels.map(ch => ({
-      cid: ch.cid, name: ch.name, ...(ch.parent_id != null ? { parent: snap.forumOf(ch)?.cid, created_at: ch.created_at, post: postOf(ch) } : {}), topic: ch.topic, category: ch.category, position: ch.position, locked: !!ch.locked, type: ch.type, config: C.cfgOf(ch),
+      cid: ch.cid, name: ch.name, ...(ch.slowmode ? { slowmode: ch.slowmode } : {}), ...(ch.parent_id != null ? { parent: snap.forumOf(ch)?.cid, created_at: ch.created_at, post: postOf(ch) } : {}), topic: ch.topic, category: ch.category, position: ch.position, locked: !!ch.locked, type: ch.type, config: C.cfgOf(ch),
       perms: [...(snap.ow.get(ch.id) || new Map())].map(([rid, o]) => ({ role: roleByRid(rid), allow: o.allow, deny: o.deny })).filter(x => x.role), // (older readers)
       overwrites: owList(snap.cow.get(ch.id)), perms_synced: !!ch.perms_synced,
     })),
@@ -226,6 +226,7 @@ function importCommunity(me, buffer, parsed, opts = {}) {
       if (typeof x.cid !== 'string') continue;
       const type = C.CHANNEL_TYPES.includes(x.type) ? x.type : 'text';
       const row = C.insertChannel(c.id, { name: C.channelName(x.name) || 'channel', topic: x.topic, category: clean(x.category, 40) || cats[0], locked: !!x.locked, type, config: type === 'voice' ? { allow_call_in: !!x.config?.allow_call_in, user_limit: Math.min(Math.max(Math.trunc(Number(x.config?.user_limit) || 0), 0), 99) } : {} }, Number.isFinite(x.position) ? x.position : i);
+      if (Number.isInteger(x.slowmode) && x.slowmode > 0) db.run('UPDATE channels SET slowmode = ? WHERE id = ?', Math.min(x.slowmode, 21600), row.id);
       i++;
       chMap.set(x.cid, row);
       pending.push([row, type, x.config, x0.type]);

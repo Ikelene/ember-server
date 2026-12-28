@@ -228,10 +228,16 @@ function overwritesOf(snap, ch) {
   return [...(snap.ow.get(ch.id) || new Map())].map(([roleId, o]) => ({ rid: snap.roles.find(r => r.id === roleId)?.rid, allow: o.allow, deny: o.deny })).filter(x => x.rid);
 }
 const isPrivate = (snap, ch) => !!(snap.everyone && snap.ow.get(ch.id)?.get(snap.everyone.id)?.deny & P.VIEW);
+const SLOWMODE_MAX = 6 * 3600;
+const cleanSlowmode = v => { const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > SLOWMODE_MAX) throw err('invalid_slowmode', 400, { max: SLOWMODE_MAX }); return n; };
+// a forum's posts follow the forum's setting
+const slowmodeOf = ch => (ch.parent_id == null ? ch.slowmode : db.get('SELECT slowmode FROM channels WHERE id = ?', ch.parent_id)?.slowmode) || 0;
+// people who may manage the channel or its messages are not slowed down
+const slowmodeExempt = (snap, ch, uid) => !!(snap.chPerms(ch, uid) & (P.MANAGE_CHANNELS | P.MANAGE_MESSAGES));
 function channelView(snap, ch) {
   const bridges = require('./bridge').channelTag(ch.id); // linked Discord / Fluxer channels
   return {
-    cid: ch.cid, server: snap.c.sid, name: ch.name, topic: ch.topic, category: ch.category,
+    cid: ch.cid, server: snap.c.sid, name: ch.name, topic: ch.topic, category: ch.category, slowmode: slowmodeOf(ch),
     position: ch.position, locked: !!ch.locked, icon: ch.icon || null, last_message_id: String(ch.last_message_id || 0),
     type: ch.type || 'text', config: publicConfig(ch, snap), bridged: bridges[0], bridges,
     private: isPrivate(snap, ch) || undefined, overwrites: overwritesOf(snap, ch),
@@ -243,8 +249,8 @@ function channelView(snap, ch) {
 // permissions; role and @everyone ones for everyone who can see it (PROTOCOL §6.5)
 const managesPerms = (snap, ch, uid) => snap.isOwner(uid) || snap.perms(uid) === ALL_PERMS || (snap.canView(ch, uid) && !!(snap.chPerms(ch, uid) & (P.MANAGE_ROLES | P.MANAGE_CHANNELS)));
 const forViewer = (v, snap, ch, uid) => (managesPerms(snap, ch, uid) ? v : { ...v, permission_overwrites: (v.permission_overwrites || []).filter(o => o.type !== 'member') });
-const viewFor = (snap, ch, uid) => forViewer(channelView(snap, ch), snap, ch, uid);
-const viewForWire = (v, snap, uid) => { const ch = snap.byCid(v.cid); return ch ? { ...forViewer(v, snap, ch, uid), can_post: snap.canPost(ch, uid), ...(ch.type === 'forum' ? { can_create: FORUMS().canCreate(snap, ch, uid) } : {}) } : v; }; // (a channel view already made, e.g. in chat_channels_update)
+const viewFor = (snap, ch, uid) => ({ ...forViewer(channelView(snap, ch), snap, ch, uid), slowmode_exempt: slowmodeExempt(snap, ch, uid) });
+const viewForWire = (v, snap, uid) => { const ch = snap.byCid(v.cid); return ch ? { ...forViewer(v, snap, ch, uid), slowmode_exempt: slowmodeExempt(snap, ch, uid), can_post: snap.canPost(ch, uid), ...(ch.type === 'forum' ? { can_create: FORUMS().canCreate(snap, ch, uid) } : {}) } : v; }; // (a channel view already made, e.g. in chat_channels_update)
 function memberView(snap, u) {
   const isOwner = snap.isOwner(u.id);
   const ids = snap.roleIds(u.id);
@@ -854,7 +860,9 @@ function createChannel(sid, me, body = {}) {
   const type = CHANNEL_TYPES.includes(body.type) ? body.type : 'text';
   let cat = clean(body.category, 40) || categoriesOf(c)[0] || 'Text channels';
   ensureCategory(c, cat);
+  const slow = body.slowmode === undefined ? 0 : cleanSlowmode(body.slowmode); // (checked before anything is made)
   const row = insertChannel(c.id, { name, topic: body.topic, category: cat, locked: !!body.locked, icon: channelIcon(body.icon), type, config: cleanConfig(type, body.config, snap, me) }, (snap.channels[snap.channels.length - 1]?.position ?? -1) + 1);
+  if (slow) db.run('UPDATE channels SET slowmode = ? WHERE id = ?', slow, row.id);
   const idrows = db.all('SELECT user_id FROM members WHERE community_id = ?', c.id);
   for (const m of idrows) db.run('INSERT OR IGNORE INTO read_state (user_id, channel_id, last_read_id) VALUES (?, ?, 0)', m.user_id, row.id);
   channelsChanged(c);
@@ -877,6 +885,7 @@ function updateChannel(cid, me, body = {}) {
     ensureCategory(c, set.category);
   }
   if (body.locked !== undefined) set.locked = body.locked ? 1 : 0;
+  if (body.slowmode !== undefined) set.slowmode = cleanSlowmode(body.slowmode);
   if (body.type !== undefined && CHANNEL_TYPES.includes(body.type)) set.type = body.type;
   const type = set.type || ch.type;
   if (ch.type === 'forum' && type !== 'forum' && db.get('SELECT 1 FROM channels WHERE parent_id = ?', ch.id)) throw err('forum_has_posts', 409);

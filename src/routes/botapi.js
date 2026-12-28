@@ -144,6 +144,7 @@ function register(app) {
     const x = channel(bot, req.params.cid), body = req.body || {}, set = {};
     if (body.name !== undefined) set.name = body.name;
     if (body.topic !== undefined) set.topic = body.topic === null ? '' : body.topic;
+    if (body.rate_limit_per_user !== undefined) set.slowmode = body.rate_limit_per_user;
     C.updateChannel(x.ch.cid, bot, set);
     const snap = C.snapOf(x.c);
     return B.channelObj(snap.channel(x.ch.id), x.c, snap);

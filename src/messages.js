@@ -19,6 +19,18 @@ const S = () => require('./settings');
 const mod = () => require('./moderation');
 const audit = () => require('./audit');
 const sendLimit = limiter(8, 5000); // 8 messages / 5 s per user
+// slowmode (PROTOCOL §6.13): when each person last sent in a channel. Kept here so deleting the message doesn't reset the
+// wait; after a restart the newest stored message stands in
+const lastSent = new Map(); // `${channel id}:${user id}` -> ms
+function slowmodeWait(ch, me) {
+  const seconds = (ch.parent_id == null ? ch.slowmode : db.get('SELECT slowmode FROM channels WHERE id = ?', ch.parent_id)?.slowmode) || 0;
+  if (!seconds) return;
+  const key = `${ch.id}:${me.id}`, at = Date.now();
+  const last = lastSent.get(key) ?? (Number(db.get('SELECT created_at FROM messages WHERE channel_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1', ch.id, me.id)?.created_at) || 0);
+  const left = last + seconds * 1000 - at;
+  if (left > 0) throw err('slowmode', 429, { retry_after: Math.ceil(left / 1000), slowmode: seconds });
+  lastSent.set(key, at);
+}
 const KLIPY = /^https:\/\/([a-z0-9-]+\.)*klipy\.com\//i;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -433,6 +445,8 @@ async function postMessage(me, ctx, text, { replyTo, attachments, signature, sco
   let reply = null;
   if (replyTo != null && /^\d{1,15}$/.test(String(replyTo))) reply = db.get('SELECT id FROM messages WHERE id = ? AND channel_id = ?', Number(replyTo), ch.id)?.id ?? null;
   const sig = await checkSignature({ me, c, ch, signature, scopes, body, attachments: atts, replyTo: reply, editOf: null, sticker: stickerId });
+  // checked last, with nothing awaited before the insert, so two sends at once can't both get through
+  if (!force && !(here & (P.MANAGE_CHANNELS | P.MANAGE_MESSAGES))) slowmodeWait(ch, me);
   // @everyone / @here and role mentions only count when allowed (Mention everyone, or a mentionable role)
   const big = (here & P.MENTION_EVERYONE) !== 0;
   let everyone = 0;

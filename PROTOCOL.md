@@ -1381,6 +1381,12 @@ Moving someone down closes whatever they were sending: they get `chat_rtc_tracks
 
 Custom wait music (moderators): `POST /channels/:cid/stage-music` multipart with one `file` (mp3, wav, ogg, flac or m4a, checked by its bytes; up to 15 MB) -> `{ stage_music: url }`; `DELETE /channels/:cid/stage-music` goes back to the default -> `{ stage_music: null }`. Both send `chat_channels_update`.
 
+### 6.13 Slowmode
+
+A channel's `slowmode` is the number of seconds a member waits between two of their messages there: a whole number from `0` (off, the default) to `21600`. It is set with `POST /api/v1/servers/:sid/channels` or `PATCH /api/v1/channels/:cid` (`{ slowmode }`, needs Manage channels; `400 invalid_slowmode` otherwise) and is part of every channel object. The posts of a forum follow the forum's value, counted per post.
+
+A send that comes too soon is refused with `429 slowmode { retry_after, slowmode }` (`retry_after`: whole seconds left), over REST and as `chat_error` on the gateway. Deleting a message does not reset the wait, and editing is not affected. Members with Manage channels or Manage messages in that channel never wait; a channel object sent to a member says so as `slowmode_exempt: true`. Bots wait like anyone else unless they have one of those permissions; webhooks, system messages and bridged messages do not. The bot API reads and writes it as `rate_limit_per_user`. DMs have no slowmode.
+
 ## 7. Gateway (WebSocket)
 
 Connect to `ws(s)://INSTANCE/gateway`.

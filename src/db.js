@@ -521,6 +521,10 @@ const MIGRATIONS = [
     community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE, eid TEXT NOT NULL, name TEXT NOT NULL,
     url TEXT NOT NULL, animated INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (community_id, eid)
   );`,
+  // v47: slowmode (PROTOCOL §6.13): seconds a member waits between two messages in a channel, 0 = off
+  d => {
+    if (!d.prepare('PRAGMA table_info(channels)').all().some(x => x.name === 'slowmode')) d.exec('ALTER TABLE channels ADD COLUMN slowmode INTEGER NOT NULL DEFAULT 0');
+  },
 ];
 
 // the database used to be bonfire.db: take it over (with its WAL / shared-memory files) when there is no ember.db yet
