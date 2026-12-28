@@ -320,6 +320,7 @@ function myServers(me) {
     const unreadChannels = muted(snap.c.sid) ? [] : list.filter(ch => isUnread(ch) && !muted(ch.cid)).map(ch => ch.cid);
     return {
       ...serverView(snap.c, snap, me),
+      voice: require('./voice').stateOf(list), // (who is in voice, so the server list can show it before the server is opened)
       mentions: list.reduce((n, ch) => n + (pings.get(ch.id) || 0), 0),
       online: 0, // instances don't relay presence
       unread: unreadChannels.length > 0,

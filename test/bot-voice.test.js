@@ -62,6 +62,8 @@ test('a bot joins a voice channel, publishes, sees voice state and leaves', asyn
   assert.equal(up.d.member.user.bot, true);
   const seen = await wa.waitFor(f => f.type === 'chat_voice_state');
   assert.equal(seen.users[0].username, 'djbot');
+  const listed = (await a.get('/api/v1/servers')).body.servers[0]; // (the server list says who is in voice)
+  assert.equal(Object.values(listed.voice).flat()[0].username, 'djbot');
 
   send({ op: 40, d: { type: 'chat_rtc_join', room: srv.d.room, nonce: 'x' } });
   assert.equal((await wait(f => f.t === 'RTC' && f.d.nonce === 'x')).d.error, 'bad_request');
