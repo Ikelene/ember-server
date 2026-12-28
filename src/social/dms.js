@@ -375,6 +375,10 @@ function onPost(msg, ctx, meta) {
     if (!peer || u.id === meta.userId) continue;
     const key = `${c.id}|${u.id}`, e = pending.get(key) || { domain: peer.domain, community: c.id, user: u.id, body: { dm: idOf(c), to: peer.to, count: 0, mention: false, e2ee: true } }; // (every DM hosted here is end-to-end encrypted, §4d)
     // (messages are sealed, PROTOCOL §4d: no preview, and nobody here can tell who is mentioned)
+    // the newest message, sealed for them: their homeserver puts it in the push so the device can show it (§20)
+    const sealed = author && msg.enc ? require('./e2ee').forPush(msg.enc, u) : null;
+    if (sealed) e.body.sealed = { enc: sealed, from: people.fullId(author) };
+    else delete e.body.sealed;
     Object.assign(e.body, { last_message_id: String(msg.id), count: e.body.count + 1, mention: false, name: isGroup(c) ? c.name || null : null,
       sender: author ? { id: people.fullId(author), display_name: author.display_name || author.username } : null });
     pending.set(key, e);
@@ -448,7 +452,9 @@ function register(app) {
     // DMs are end-to-end encrypted (PROTOCOL §4d): a `preview` a host sends anyway is not passed on
     const sender = people.cleanSnippet(b.sender, b.sender?.id);
     gateway().pushToUser(to.id, { type: 'social_dm_activity', dm, mention: b.mention === true, ...(sender ? { sender: { id: sender.id, display_name: sender.display_name } } : {}) });
-    require('../push').dm(to.id, { id: dmId, from: sender?.display_name || 'Someone', name: dm.group ? dm.name : null, group: dm.group, body: 'sent a message' });
+    // a sealed message the host sent along goes on to their pushers as it is (never to the gateway socket)
+    const enc = R.parseSub(b.sealed?.from) ? require('./e2ee').forPush(b.sealed.enc, to) : null;
+    require('../push').dm(to.id, { id: dmId, from: sender?.display_name || 'Someone', name: dm.group ? dm.name : null, group: dm.group, body: 'sent a message', sealed: enc ? { enc, from: b.sealed.from } : null });
     return { ok: true };
   });
 }

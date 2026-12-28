@@ -76,6 +76,24 @@ async function uncovered(enc, members) {
   }
   return missing;
 }
+// what a push carries so the device can open a sealed message itself (§20): the ciphertext and the wrap for the account's own
+// key, nothing else (no signature: the client checks that when it shows the message). -> null when it is not an envelope or
+// does not fit in a push
+const SEALED_MAX = 2600;
+function forPush(enc, u) {
+  if (!enc || typeof enc !== 'object' || Number(enc.v) !== 2 || !str(enc.ct, SEALED_MAX) || !str(enc.iv, 24) || !str(enc.commit, 64) || !enc.wraps || typeof enc.wraps !== 'object') return null;
+  const keys = require('./keys');
+  const doc = u.kind !== 'remote' && !require('./where').s2sElsewhere(u) ? keys.localKeys(u) : people.cached('keys', people.fullId(u))?.body;
+  const kid = keys.accountKid(doc);
+  const wraps = {};
+  for (const k of kid && enc.wraps[kid] ? [kid] : Object.keys(enc.wraps)) {
+    const w = enc.wraps[k];
+    if (!KID_RE.test(k) || !w || !str(w.e, 128) || !str(w.i, 24) || !str(w.w, 128)) return null;
+    wraps[k] = { e: w.e, i: w.i, w: w.w };
+  }
+  const out = { v: 2, ct: enc.ct, iv: enc.iv, commit: enc.commit, wraps };
+  return JSON.stringify(out).length <= SEALED_MAX ? out : null;
+}
 // a reported message: does this key open it? (the key commitment, then the ciphertext itself) -> the payload | null
 function openRevealed(enc, revealed, dm, from) {
   try {
@@ -290,6 +308,6 @@ function register(app) {
 }
 
 module.exports = {
-  register, checkEnvelope, uncovered, openRevealed, signatureStatus, accountOf, clientsOf, isPub, kidOf, verify, clientsText, sigText, aadOf, commitOf,
+  register, checkEnvelope, forPush, uncovered, openRevealed, signatureStatus, accountOf, clientsOf, isPub, kidOf, verify, clientsText, sigText, aadOf, commitOf,
   KID_RE, SIG_RE, MAX_CT, MAX_WRAPS, MAX_CLIENTS, MAX_LIST, MAX_PAST, KDF_MIN, PASSPHRASE_MIN, _test: { tries },
 };

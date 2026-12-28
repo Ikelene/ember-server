@@ -72,17 +72,32 @@ function notification(u, payload, count) {
 }
 
 // a message in a DM (hosted here: notify.js; hosted elsewhere: dm_activity, social/dms.js)
+// the newest message of a DM, sealed (§20 `sealed`): from the message itself when it is hosted here, else what its host sent
+// along (payload.sealed, checked in social/dms.js). -> { enc, dm, from, more } | null
+function sealedOf(u, payload, count) {
+  let s = payload.sealed || null;
+  if (!s && payload.id) {
+    const row = db.get('SELECT enc, user_id FROM messages WHERE id = ?', Number(payload.id));
+    const auth = require('./auth'), me = auth.userById(u.id), author = row?.user_id ? auth.userById(row.user_id) : null;
+    let enc = null; try { enc = row?.enc ? JSON.parse(row.enc) : null; } catch { /* none */ }
+    enc = enc && me ? require('./social/e2ee').forPush(enc, me) : null;
+    if (enc && author) s = { enc, from: require('./social/people').fullId(author) };
+  }
+  return s ? { enc: s.enc, dm: payload.dm, from: s.from, more: Math.max(0, count - 1) } : null;
+}
 function dmNotification(u, payload, count) {
   const from = payload.from || 'Someone', where = payload.group ? payload.server || 'a group' : null, base = config.publicUrl();
   const title = count > 1 ? `${count} new messages ${where ? 'in ' + where : 'from ' + from}` : where ? `${from} in ${where}` : from;
+  const sealed = sealedOf(u, payload, count);
   return {
+    ...(sealed ? { sealed } : {}),
     kind: 'dm', title: trim(title, 100), preview: trim(count > 1 && where ? `${from}: ${payload.body}` : payload.body, 300),
     ...(base.startsWith('https://') ? { url: `${base}/#/dm/${encodeURIComponent(payload.dm)}` } : {}),
     homeserver: config.domain(), counts: { unread: unread(u.id) },
   };
 }
-// dm_activity: new messages in a DM hosted on another homeserver. { id, from, name, group, body }
-const dm = (userId, d) => onOffline([userId], { dm: d.id, cid: 'dm:' + d.id, from: d.from, server: d.name, group: !!d.group, body: d.body });
+// dm_activity: new messages in a DM hosted on another homeserver. { id, from, name, group, body, sealed? }
+const dm = (userId, d) => onOffline([userId], { dm: d.id, cid: 'dm:' + d.id, from: d.from, server: d.name, group: !!d.group, body: d.body, sealed: d.sealed || null });
 
 const queues = new Map(); // gateway url -> { chain, waiting }
 function post(url, body) {
@@ -124,8 +139,8 @@ function send(u, payload, count) {
   if (gateway.isOnline(u.id)) return;
   const rows = db.all('SELECT * FROM pushers WHERE user_id = ?', u.id);
   if (!rows.length) return;
-  const { preview, ...n } = notification(u, payload, count);
-  for (const p of rows) post(p.gateway_url, { notification: { pushkey: p.pushkey, app_id: p.app_id, ...n, ...(p.show_preview && preview ? { preview } : {}) } });
+  const { preview, sealed, ...n } = notification(u, payload, count);
+  for (const p of rows) post(p.gateway_url, { notification: { pushkey: p.pushkey, app_id: p.app_id, ...n, ...(p.show_preview && preview ? { preview } : {}), ...(p.show_preview && sealed ? { sealed } : {}) } });
 }
 // notify.js: these people were pinged while not connected. Quiet the way the relay push is: nobody who is connected, and per
 // person + channel the first ping goes at once while the ones in the next 30 s become one summary.
